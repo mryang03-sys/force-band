@@ -84,6 +84,22 @@ input[type=range]{width:min(260px,100%);height:44px}
 </header>
 
 <main>
+  <section class="card wide droid-off" id="force">
+    <h2>Force control</h2><small>Connect both, hold your arm still in a comfortable position, tap Set neutral, then Start. Tilt forward or back to roll, tilt left or right to turn, swing to play an animation.</small>
+    <div class="row" style="margin-top:12px">
+      <button class="stop" id="fgo">Start Force control</button>
+      <button id="fzero">Set neutral</button>
+      <select id="fanim" aria-label="Swing animation"><option value="11">Swing: Greetings</option><option value="7">Swing: Angry</option><option value="9">Swing: Excited</option><option value="28">Swing: Laugh</option><option value="2">Swing: Scan sweep</option><option value="-1">Swing: Random</option></select>
+    </div>
+    <div class="nums" style="margin-top:14px"><div>Status<b id="fstat">Off</b></div><div>Speed<b id="fspd">0</b></div><div>Heading<b id="fhead">0°</b></div></div>
+    <div class="row" style="margin-top:10px;gap:18px">
+      <div><label for="fmax">Top speed: <span id="fmaxv">80</span></label><br><input type="range" id="fmax" min="30" max="200" step="10" value="80"></div>
+      <div><label for="fdz">Dead zone: <span id="fdzv">12</span>°</label><br><input type="range" id="fdz" min="4" max="30" step="2" value="12"></div>
+      <label><input type="checkbox" id="finvp"> Swap forward/back</label>
+      <label><input type="checkbox" id="finvr"> Swap left/right</label>
+    </div>
+  </section>
+
   <section class="card droid-off" id="drive">
     <h2>Drive the BB-9E</h2><small>Hold an arrow to roll; let go to stop. Directions are relative to where the droid was aimed when it woke.</small>
     <div class="pad">
@@ -181,7 +197,9 @@ class Toy{
     if(p.length<5)return;
     const ok=(0xFF-(p.slice(0,-1).reduce((a,b)=>a+b,0)&0xFF))===p[p.length-1];
     if(this.onMsg&&ok&&this.onMsg(p))return;
-    const [flags,did,cid,sq]=p;let txt=`${this.name}: DID ${did.toString(16).padStart(2,'0')} CID ${cid.toString(16).padStart(2,'0')} seq ${sq}`;
+    const [flags,did,cid,sq]=p;
+    if((flags&1)&&did===0x16&&cid===0x07&&p[4]===0)return; // quiet: drive ok
+    if(!(flags&1)&&did===0x17&&cid===0x11){log(this.name+': animation '+((p[4]<<8)|p[5])+' finished');return}let txt=`${this.name}: DID ${did.toString(16).padStart(2,'0')} CID ${cid.toString(16).padStart(2,'0')} seq ${sq}`;
     if(flags&1){const e=p[4];txt+=` → ${ERR[e]??'error '+e}`;const d=p.slice(5,-1);
       if(did===0x11&&cid===0x00&&e===0&&d.length>=6){const v=[0,2,4].map(i=>(d[i]<<8)|d[i+1]).join('.');txt+='  firmware '+v;$(this.key+'info').textContent=this.dev.name+' · firmware '+v}
       else if(d.length)txt+='  data: '+hex(d)}
@@ -205,9 +223,9 @@ const band=new Toy('Band','FB-','b');
 band.onMsg=p=>{if(p[1]===0x18&&p[2]===0x02){sensors(p.slice(4,-1));return true}return false};
 $('connect').addEventListener('click',async()=>{
   warn('');if(!needBT())return;
-  try{await band.connect(()=>{streaming=false;$('stream').textContent='Start motion stream';$('stream').disabled=true;$('disc').disabled=true;$('connect').disabled=false});
+  try{await band.connect(()=>{streaming=false;forceStop('band disconnected');bothOn();$('stream').textContent='Start motion stream';$('stream').disabled=true;$('disc').disabled=true;$('connect').disabled=false});
     try{const c3=await band.s1.getCharacteristic(C3);c3.addEventListener('characteristicvaluechanged',e=>log('Band channel 00010003: '+hex(new Uint8Array(e.target.value.buffer))));await c3.startNotifications()}catch(e){}
-    $('stream').disabled=false;$('disc').disabled=false;$('connect').disabled=true;
+    $('stream').disabled=false;$('disc').disabled=false;$('connect').disabled=true;bothOn();
     band.send(0x11,0x00);band.battery();
   }catch(e){btErr(band,e)}
 });
@@ -228,7 +246,37 @@ function sensors(data){
   if(mag>+$('thr').value){if(now-lastHit>400){swings++;$('count').textContent=swings}lastHit=now;s.textContent='Swing!';s.classList.add('hit')}
   else if(now-lastHit>500){s.textContent='Still';s.classList.remove('hit')}
   $('samples').textContent=n;
+  lastPi=pi;lastRo=ro;force(pi,ro,mag,now);
 }
+
+// ---------- Force control: band -> droid ----------
+let fOn=false,p0=0,r0=0,lastPi=0,lastRo=0,fHead=0,fLast=0,fSwing=0,fPause=0,fSeen=0,drvBusy=false,drvNext=null;
+function drive(speed,heading,back){
+  drvNext=[speed,heading,back];if(drvBusy)return;
+  const go=()=>{if(!drvNext){drvBusy=false;return}const [s,h,b]=drvNext;drvNext=null;drvBusy=true;
+    droid.send(0x16,0x07,[s,h>>8,h&0xFF,b?1:0]).then(go)};
+  go();
+}
+function forceStop(why){if(!fOn)return;fOn=false;drive(0,fHead,false);$('fgo').textContent='Start Force control';$('fstat').textContent='Off';$('fspd').textContent='0';if(why)log('Force control off: '+why)}
+function force(pi,ro,mag,now){
+  if(!fOn||!droid.cmd)return;
+  fSeen=now;const dt=fLast?Math.min(1,(now-fLast)/1000):0;fLast=now;
+  if(mag>+$('thr').value&&now-fSwing>3000){
+    fSwing=now;fPause=now+2500;drive(0,fHead,false);
+    let id=+$('fanim').value;if(id<0)id=ANIMS[Math.floor(Math.random()*ANIMS.length)][1];
+    droid.send(0x17,0x05,[id>>8,id&0xFF]);$('fstat').textContent='Animation';log('Force: swing → animation '+id);return;
+  }
+  if(now<fPause)return;
+  const dz=+$('fdz').value,span=Math.max(5,45-dz);
+  let dp=(pi-p0)*($('finvp').checked?-1:1),dr=(ro-r0)*($('finvr').checked?-1:1);
+  const amt=x=>Math.abs(x)<=dz?0:Math.sign(x)*Math.min(1,(Math.abs(x)-dz)/span);
+  const f=amt(dp),t=amt(dr);
+  fHead=((fHead+t*150*dt)%360+360)%360;
+  const spd=Math.round(Math.abs(f)*+$('fmax').value);
+  drive(spd,Math.round(fHead)%360,f<0);
+  $('fstat').textContent=spd?(f<0?'Backward':'Forward'):(t?'Turning':'Holding');$('fspd').textContent=spd;$('fhead').textContent=Math.round(fHead)+'°';
+}
+setInterval(()=>{if(fOn&&performance.now()-fSeen>1500)forceStop('no motion data from the band')},500);
 function bars(id,rows,max,dp){$(id).innerHTML=rows.map(([k,val])=>{const f=Math.max(-1,Math.min(1,val/max)),w=Math.abs(f)*50;return `<div class="bar"><span>${k}</span><div class="track"><i style="left:${f<0?50-w:50}%;width:${w}%"></i></div><span>${val.toFixed(dp)}</span></div>`}).join('')}
 function drawLevel(pi=0,ro=0,ya=0){
   const c=110,R=95,cl=x=>Math.max(-45,Math.min(45,x)),bx=c+cl(ro)/45*(R-18),by=c+cl(pi)/45*(R-18),yr=(ya-90)*Math.PI/180;
@@ -238,7 +286,16 @@ drawLevel();bars('gyro',[['X',0],['Y',0],['Z',0]],1500,0);bars('accel',[['X',0],
 
 // ---------- BB-9E ----------
 const droid=new Toy('Droid','GB-','d');
-const droidOn=on=>{$('drive').classList.toggle('droid-off',!on);$('animcard').classList.toggle('droid-off',!on);$('ddisc').disabled=!on;$('dconnect').disabled=on};
+const bothOn=()=>$('force').classList.toggle('droid-off',!(band.cmd&&droid.cmd));
+const droidOn=on=>{$('drive').classList.toggle('droid-off',!on);$('animcard').classList.toggle('droid-off',!on);$('ddisc').disabled=!on;$('dconnect').disabled=on;if(!on)forceStop('droid disconnected');bothOn()};
+$('fzero').addEventListener('click',()=>{p0=lastPi;r0=lastRo;log(`Force: neutral set (pitch ${p0.toFixed(0)}°, roll ${r0.toFixed(0)}°)`)});
+$('fgo').addEventListener('click',()=>{
+  if(fOn){forceStop('stopped');return}
+  if(!band.cmd||!droid.cmd){warn('Connect both the band and the droid first.');return}
+  if(!streaming){band.send(0x18,0x00,[0,100,0,0x00,0x07,0xFC,0x00]);streaming=true;$('stream').textContent='Stop motion stream';log('Band: motion data every 100 ms')}
+  fOn=true;fLast=0;fSeen=performance.now();fPause=0;$('fgo').textContent='Stop Force control';$('fstat').textContent='Holding';log('Force control on');
+});
+[['fmax','fmaxv'],['fdz','fdzv']].forEach(([a,b])=>$(a).addEventListener('input',e=>$(b).textContent=e.target.value));
 $('dconnect').addEventListener('click',async()=>{
   warn('');if(!needBT())return;
   try{await droid.connect(()=>droidOn(false));
