@@ -1,0 +1,226 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Force Band Explorer</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Red+Hat+Display:wght@500;700&family=Red+Hat+Text:wght@400;500&display=swap" rel="stylesheet">
+<style>
+/* VOICE: a calm lab instrument, plain words, live numbers first.
+   IDEA: a bench test rig wired to the band: gauges that move with your arm.
+   PICTURE: a bubble level for tilt, a compass for yaw, swing meter that flashes.
+   COLOUR and TYPE: oxford blue band, white panels, magenta for the swing hit; Red Hat.
+   LAYOUT: controls on top, instruments in a grid, message log below. */
+:root{color-scheme:light dark;--bg:light-dark(#eef1f7,#070f26);--panel:light-dark(#fff,#101c3d);--ink:light-dark(#0b1f4b,#e8ecf7);--mute:light-dark(#5a6788,#9aa6c6);--line:light-dark(#d5dbe8,#24325c);--band:#0b1f4b;--hit:#e0115f;--ok:#1d8a5a}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.55 "Red Hat Text",system-ui,sans-serif;overflow-x:clip}
+h1,h2{font-family:"Red Hat Display",system-ui,sans-serif;margin:0;line-height:1.1}
+h1{font-size:clamp(26px,5vw,40px);text-wrap:balance}
+h2{font-size:17px;font-weight:700}
+.top{background:var(--band);color:#fff;padding:20px max(5vw,16px) 22px}
+.top p{margin:6px 0 14px;color:#c9d3ee;max-width:62ch}
+.row{display:flex;flex-wrap:wrap;gap:10px;align-items:center}
+button,select{font:inherit;font-size:16px;min-height:44px;border-radius:10px;border:0;padding:0 18px;cursor:pointer}
+button{background:#fff;color:var(--band);font-weight:500}
+button.main{background:var(--hit);color:#fff}
+button:disabled{opacity:.45;cursor:default}
+button:focus-visible,select:focus-visible{outline:3px solid #ffd34d;outline-offset:2px}
+select{background:#1a2d63;color:#fff;padding:0 12px}
+.status{margin-top:12px;font-size:15px;color:#dfe5f6}
+.status b{color:#fff}
+.dot{display:inline-block;width:10px;height:10px;border-radius:50%;background:#6b7799;margin-right:6px;vertical-align:1px}
+.dot.on{background:#3ddc97}
+.warn{background:#ffe9a8;color:#3a2a00;border-radius:10px;padding:10px 14px;margin-top:12px;display:none}
+main{padding:clamp(16px,3vw,32px) max(5vw,16px);max-width:1240px;margin:0 auto;display:grid;gap:16px;grid-template-columns:repeat(auto-fit,minmax(min(100%,300px),1fr))}
+.card{background:var(--panel);border:1px solid var(--line);border-radius:16px;padding:16px}
+.card small{color:var(--mute);font-size:13px}
+.fig{position:relative;height:220px;margin-top:8px}.fig>svg{position:absolute;inset:0;width:100%;height:100%}
+.nums{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:6px;margin-top:8px;text-align:center}
+.nums div{font-size:13px;color:var(--mute)}.nums b{display:block;font:700 20px "Red Hat Display",sans-serif;color:var(--ink);font-variant-numeric:tabular-nums;white-space:nowrap}
+.bar{display:grid;grid-template-columns:2.2em minmax(0,1fr) 5.5em;gap:8px;align-items:center;margin-top:10px;font-size:14px}
+.track{height:14px;background:var(--line);border-radius:7px;position:relative;overflow:hidden}
+.track i{position:absolute;top:0;bottom:0;left:50%;background:var(--ink);border-radius:7px}
+.bar span:last-child{text-align:right;font-variant-numeric:tabular-nums;white-space:nowrap}
+.swing{font:700 clamp(36px,9vw,56px)/1 "Red Hat Display",sans-serif;text-align:center;padding:24px 0 8px;color:var(--mute);transition:color .15s}
+.swing.hit{color:var(--hit)}
+@media(prefers-reduced-motion:reduce){.swing{transition:none}}
+.wide{grid-column:1/-1}
+#log{font:13px/1.5 ui-monospace,Menlo,monospace;max-height:260px;overflow:auto;background:light-dark(#f4f6fb,#0a1430);border-radius:10px;padding:10px;margin-top:10px;white-space:pre-wrap;overflow-wrap:anywhere}
+.card .row button{background:var(--band);color:#fff}
+label{font-size:14px;color:var(--mute)}
+input[type=range]{width:min(260px,100%);height:44px}
+</style>
+</head>
+<body>
+<header class="top">
+  <h1>Force Band Explorer</h1>
+  <p>Connects to your Star Wars Force Band, unlocks it, and shows its live motion. Use Chrome on Android with Bluetooth on.</p>
+  <div class="row">
+    <button class="main" id="connect">Connect band</button>
+    <button id="stream" disabled>Start motion stream</button>
+    <select id="rate" aria-label="Stream speed"><option value="250">Every 250 ms</option><option value="100">Every 100 ms</option><option value="500">Every 500 ms</option></select>
+    <button id="disc" disabled>Disconnect</button>
+  </div>
+  <div class="status" id="status"><span class="dot" id="dot"></span><b id="state">Not connected</b> <span id="info"></span></div>
+  <div class="warn" id="warn"></div>
+</header>
+
+<main>
+  <section class="card">
+    <h2>Tilt</h2><small>Bubble moves as you tilt the band (pitch and roll)</small>
+    <div class="fig"><svg id="level" viewBox="0 0 220 220" preserveAspectRatio="xMidYMid meet"></svg></div>
+    <div class="nums"><div>Pitch<b id="pitch">–</b></div><div>Roll<b id="roll">–</b></div><div>Yaw<b id="yaw">–</b></div></div>
+  </section>
+
+  <section class="card">
+    <h2>Swing detector</h2><small>Lights up when rotation speed passes the threshold</small>
+    <div class="swing" id="swing">Still</div>
+    <div class="nums"><div>Swings<b id="count">0</b></div><div>Peak °/s<b id="peak">0</b></div><div>Samples<b id="samples">0</b></div></div>
+    <div style="margin-top:12px"><label for="thr">Threshold: <span id="thrv">400</span> °/s</label><br><input type="range" id="thr" min="100" max="1500" step="50" value="400"></div>
+  </section>
+
+  <section class="card">
+    <h2>Rotation speed</h2><small>Gyroscope, degrees per second (±1500)</small>
+    <div id="gyro"></div>
+    <h2 style="margin-top:18px">Acceleration</h2><small>In g. Lying flat, Z ≈ 1</small>
+    <div id="accel"></div>
+  </section>
+
+  <section class="card wide">
+    <h2>Other messages</h2>
+    <small>Everything the band sends that isn't motion data: replies, and anything new (try a short tap on the button).</small>
+    <div class="row" style="margin-top:10px"><button id="copy">Copy log</button><button id="clear">Clear</button></div>
+    <div id="log" aria-live="polite"></div>
+  </section>
+</main>
+
+<script>
+{
+const S1='00010001-574f-4f20-5370-6865726f2121',C2='00010002-574f-4f20-5370-6865726f2121',C3='00010003-574f-4f20-5370-6865726f2121';
+const S2='00020001-574f-4f20-5370-6865726f2121',C5='00020005-574f-4f20-5370-6865726f2121';
+const $=id=>document.getElementById(id);
+let dev=null,cmd=null,seq=0,streaming=false,buf=null,swings=0,peak=0,n=0,lastHit=0;
+
+const logLines=[];
+function log(t){const ts=new Date().toLocaleTimeString([], {hour12:false});logLines.push(ts+'  '+t);if(logLines.length>400)logLines.shift();const el=$('log');el.textContent=logLines.join('\n');el.scrollTop=el.scrollHeight}
+function hex(a){return Array.from(a,b=>b.toString(16).padStart(2,'0').toUpperCase()).join(' ')}
+function setState(t,on,info=''){$('state').textContent=t;$('dot').classList.toggle('on',!!on);$('info').textContent=info}
+function warn(t){const w=$('warn');w.textContent=t;w.style.display=t?'block':'none'}
+
+// ---- Sphero API v2 packets ----
+function packet(did,cid,data=[]){
+  const body=[0x0A,did,cid,seq++&0xFF,...data];
+  body.push(0xFF-(body.reduce((a,b)=>a+b,0)&0xFF));
+  const out=[0x8D];
+  for(const b of body){if(b===0x8D||b===0xD8||b===0xAB)out.push(0xAB,b&0x77);else out.push(b)}
+  out.push(0xD8);return new Uint8Array(out);
+}
+async function send(did,cid,data){const p=packet(did,cid,data);await cmd.writeValueWithResponse(p);return p}
+
+function feed(bytes){
+  for(const b of bytes){
+    if(b===0x8D){buf=[];continue}
+    if(buf===null)continue;
+    if(b===0xD8){handle(buf);buf=null;continue}
+    buf.push(b);
+  }
+}
+function unescape(a){const o=[];for(let i=0;i<a.length;i++){if(a[i]===0xAB&&i+1<a.length){o.push(a[++i]|0x88)}else o.push(a[i])}return o}
+const ERR={0:'ok',1:'bad device id',2:'command not supported',3:'not yet implemented',4:'restricted',5:'bad data length',6:'failed',7:'bad parameter',8:'busy',9:'bad target',10:'target unavailable'};
+function handle(raw){
+  const p=unescape(raw);if(p.length<5)return;
+  const sum=p.slice(0,-1).reduce((a,b)=>a+b,0)&0xFF;const ok=(0xFF-sum)===p[p.length-1];
+  const [flags,did,cid,sq]=p;
+  if(did===0x18&&cid===0x02&&ok){sensors(p.slice(4,-1));return}
+  const isResp=flags&1;
+  let txt=`DID ${did.toString(16).padStart(2,'0')} CID ${cid.toString(16).padStart(2,'0')} seq ${sq}`;
+  if(isResp){const e=p[4];txt+=` → ${ERR[e]??'error '+e}`;const d=p.slice(5,-1);
+    if(did===0x11&&cid===0x00&&e===0&&d.length>=6){const v=[0,2,4].map(i=>(d[i]<<8)|d[i+1]);txt+=`  firmware ${v.join('.')}`;$('info').textContent='Firmware '+v.join('.')}
+    else if(d.length)txt+=`  data: ${hex(d)}`}
+  else txt+=`  (unrequested message!) data: ${hex(p.slice(4,-1))}`;
+  if(!ok)txt+='  [bad checksum]';
+  log(txt);
+}
+
+// ---- sensors ----
+const dv=a=>{const d=new DataView(new Uint8Array(a).buffer);const v=[];for(let i=0;i+4<=a.length;i+=4)v.push(d.getFloat32(i,false));return v};
+function sensors(data){
+  const v=dv(data);if(v.length<9){log('Motion packet with '+v.length+' values: '+v.map(x=>x.toFixed(2)).join(', '));return}
+  const [pi,ro,ya,ax,ay,az,gx,gy,gz]=v;n++;
+  $('pitch').textContent=pi.toFixed(0)+'°';$('roll').textContent=ro.toFixed(0)+'°';$('yaw').textContent=ya.toFixed(0)+'°';
+  drawLevel(pi,ro,ya);
+  bars('gyro',[['X',gx],['Y',gy],['Z',gz]],1500,0);
+  bars('accel',[['X',ax],['Y',ay],['Z',az]],2,2);
+  const mag=Math.hypot(gx,gy,gz);if(mag>peak){peak=mag;$('peak').textContent=peak.toFixed(0)}
+  const now=performance.now(),thr=+$('thr').value,s=$('swing');
+  if(mag>thr){if(now-lastHit>400){swings++;$('count').textContent=swings}lastHit=now;s.textContent='Swing!';s.classList.add('hit')}
+  else if(now-lastHit>500){s.textContent='Still';s.classList.remove('hit')}
+  $('samples').textContent=n;
+}
+function bars(id,rows,max,dp){
+  $(id).innerHTML=rows.map(([k,val])=>{const f=Math.max(-1,Math.min(1,val/max));const w=Math.abs(f)*50;const left=f<0?50-w:50;
+    return `<div class="bar"><span>${k}</span><div class="track"><i style="left:${left}%;width:${w}%"></i></div><span>${val.toFixed(dp)}</span></div>`}).join('');
+}
+function drawLevel(pi=0,ro=0,ya=0){
+  const c=110,R=95,clamp=x=>Math.max(-45,Math.min(45,x));
+  const bx=c+clamp(ro)/45*(R-18),by=c+clamp(pi)/45*(R-18);
+  const yr=(ya-90)*Math.PI/180,tx=c+Math.cos(yr)*(R+2),ty=c+Math.sin(yr)*(R+2);
+  $('level').innerHTML=`<circle cx="${c}" cy="${c}" r="${R}" fill="none" stroke="currentColor" stroke-opacity=".25" stroke-width="2"/>
+  <circle cx="${c}" cy="${c}" r="${R/2}" fill="none" stroke="currentColor" stroke-opacity=".15"/>
+  <line x1="${c-R}" y1="${c}" x2="${c+R}" y2="${c}" stroke="currentColor" stroke-opacity=".15"/><line x1="${c}" y1="${c-R}" x2="${c}" y2="${c+R}" stroke="currentColor" stroke-opacity=".15"/>
+  <circle cx="${tx}" cy="${ty}" r="6" fill="#e0115f"/>
+  <circle cx="${bx}" cy="${by}" r="16" fill="#0b1f4b" stroke="#fff" stroke-width="3"/>`;
+}
+drawLevel();bars('gyro',[['X',0],['Y',0],['Z',0]],1500,0);bars('accel',[['X',0],['Y',0],['Z',0]],2,2);
+
+// ---- connection ----
+async function connect(){
+  warn('');
+  if(!('bluetooth' in navigator)){warn('This browser has no Web Bluetooth. Open this page in Chrome on Android (or desktop Chrome), not inside another app.');return}
+  try{
+    setState('Choose FB-… in the list',false);
+    dev=await navigator.bluetooth.requestDevice({filters:[{namePrefix:'FB-'}],optionalServices:[S1,S2,'battery_service']});
+    dev.addEventListener('gattserverdisconnected',onDisc);
+    setState('Connecting…',false,dev.name);
+    const gatt=await dev.gatt.connect();
+    const s2=await gatt.getPrimaryService(S2);const unlock=await s2.getCharacteristic(C5);
+    await unlock.writeValueWithResponse(new TextEncoder().encode('usetheforce...band'));
+    log('Unlocked with "usetheforce...band"');
+    const s1=await gatt.getPrimaryService(S1);
+    cmd=await s1.getCharacteristic(C2);
+    cmd.addEventListener('characteristicvaluechanged',e=>feed(new Uint8Array(e.target.value.buffer)));
+    await cmd.startNotifications();
+    try{const c3=await s1.getCharacteristic(C3);c3.addEventListener('characteristicvaluechanged',e=>log('Channel 00010003: '+hex(new Uint8Array(e.target.value.buffer))));await c3.startNotifications()}catch(e){log('Channel 00010003 not available: '+e.message)}
+    setState('Connected',true,dev.name);
+    $('stream').disabled=false;$('disc').disabled=false;$('connect').disabled=true;
+    await send(0x11,0x00);
+    try{const bs=await gatt.getPrimaryService('battery_service');const bl=await bs.getCharacteristic('battery_level');const v=await bl.readValue();log('Battery: '+v.getUint8(0)+'%');
+      bl.addEventListener('characteristicvaluechanged',e=>log('Battery: '+e.target.value.getUint8(0)+'%'));await bl.startNotifications()}catch(e){log('Battery not readable: '+e.message)}
+  }catch(e){
+    setState('Not connected',false);
+    if(e.name==='NotFoundError')warn('No band chosen. Make sure the band is on (lights up), then try again.');
+    else if(e.name==='SecurityError'||/permission|policy|allowed/i.test(e.message))warn('Bluetooth is blocked where this page is open ('+e.message+'). Open the page in Chrome directly; if that still fails, it needs its own web address, which we can set up next.');
+    else warn('Connection failed: '+e.message);
+  }
+}
+async function toggleStream(){
+  try{
+    if(!streaming){const ms=+$('rate').value;await send(0x18,0x00,[ms>>8,ms&0xFF,0,0x00,0x07,0xFC,0x00]);streaming=true;$('stream').textContent='Stop motion stream';log('Asked for motion data every '+ms+' ms')}
+    else{await send(0x18,0x00,[0,0,0,0,0,0,0]);streaming=false;$('stream').textContent='Start motion stream';log('Asked to stop motion data')}
+  }catch(e){warn('Command failed: '+e.message)}
+}
+function onDisc(){setState('Disconnected',false,'Band turned off, asleep or out of range');streaming=false;$('stream').textContent='Start motion stream';$('stream').disabled=true;$('disc').disabled=true;$('connect').disabled=false;log('Disconnected')}
+
+$('connect').addEventListener('click',connect);
+$('stream').addEventListener('click',toggleStream);
+$('disc').addEventListener('click',()=>{if(dev&&dev.gatt.connected)dev.gatt.disconnect()});
+$('thr').addEventListener('input',e=>$('thrv').textContent=e.target.value);
+$('clear').addEventListener('click',()=>{logLines.length=0;$('log').textContent=''});
+$('copy').addEventListener('click',async()=>{try{await navigator.clipboard.writeText(logLines.join('\n'));$('copy').textContent='Copied'}catch(e){$('copy').textContent='Copy blocked'}setTimeout(()=>$('copy').textContent='Copy log',1500)});
+if(!('bluetooth' in navigator))warn('Web Bluetooth isn\'t available here. Open this page in Chrome on Android.');
+}
+</script>
+</body>
+</html>
