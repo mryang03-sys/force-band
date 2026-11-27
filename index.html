@@ -4,6 +4,10 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Force Band Explorer</title>
+<link rel="manifest" href="manifest.webmanifest">
+<meta name="theme-color" content="#0b1f4b">
+<link rel="icon" href="icons/icon-192.png">
+<link rel="apple-touch-icon" href="icons/icon-192.png">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link href="https://fonts.googleapis.com/css2?family=Red+Hat+Display:wght@500;700&family=Red+Hat+Text:wght@400;500&display=swap" rel="stylesheet">
 <style>
@@ -84,6 +88,10 @@ textarea:focus-visible{outline:3px solid #ffd34d}
     <div class="status"><span class="dot" id="ddot"></span><b id="dstate">Not connected</b> <span id="dinfo"></span></div>
   </div>
   <div class="warn" id="warn"></div>
+  <div class="row conn" id="appbar" hidden>
+    <button id="install">Install as app</button>
+    <span class="status" id="appinfo">Adds a Force Band icon to your home screen. It opens full screen and works without internet.</span>
+  </div>
 </header>
 
 <main>
@@ -554,6 +562,33 @@ $('thr').addEventListener('input',e=>$('thrv').textContent=e.target.value);
 $('clear').addEventListener('click',()=>{logLines.length=0;$('log').textContent=''});
 $('copy').addEventListener('click',async()=>{try{await navigator.clipboard.writeText(logLines.join('\n'));$('copy').textContent='Copied'}catch(e){$('copy').textContent='Copy blocked'}setTimeout(()=>$('copy').textContent='Copy log',1500)});
 if(!('bluetooth' in navigator))warn('Web Bluetooth isn\'t available here. Open this page in Chrome on Android.');
+}
+</script>
+<script>
+// ---- App mode: offline support, Install button, keep the screen on while connected ----
+{
+  const $=id=>document.getElementById(id);
+  if('serviceWorker' in navigator)navigator.serviceWorker.register('sw.js').catch(()=>{});
+  const standalone=matchMedia('(display-mode: standalone)').matches;
+  let prompt=null;
+  addEventListener('beforeinstallprompt',e=>{e.preventDefault();prompt=e;if(!standalone)$('appbar').hidden=false});
+  $('install').onclick=async()=>{if(!prompt)return;prompt.prompt();const r=await prompt.userChoice;prompt=null;if(r.outcome!=='accepted')return;$('install').hidden=true;$('appinfo').textContent='Installed. Open it from the Force Band icon on your home screen.'};
+  addEventListener('appinstalled',()=>{$('appbar').hidden=true});
+  // If the screen sleeps, Android can drop Bluetooth mid-drive, so hold a wake lock while either device is connected.
+  let lock=null,chain=Promise.resolve();
+  const anyOn=()=>$('bdot').classList.contains('on')||$('ddot').classList.contains('on');
+  // run one check at a time, so two quick connects never ask for two locks
+  const sync=()=>{chain=chain.then(step,step)};
+  async function step(){
+    if(!('wakeLock' in navigator))return;
+    try{
+      if(anyOn()&&!lock&&document.visibilityState==='visible'){const l=await navigator.wakeLock.request('screen');lock=l;l.addEventListener('release',()=>{if(lock===l)lock=null})}
+      else if(!anyOn()&&lock){const l=lock;lock=null;await l.release()}
+    }catch(e){}
+  }
+  const mo=new MutationObserver(sync);
+  for(const id of ['bdot','ddot'])mo.observe($(id),{attributes:true,attributeFilter:['class']});
+  document.addEventListener('visibilitychange',sync);
 }
 </script>
 </body>
