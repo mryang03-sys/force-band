@@ -125,6 +125,7 @@ textarea:focus-visible{outline:3px solid #ffd34d}
     <div class="row" style="margin-top:10px"><button class="stop" id="prun">Run program</button><button id="pstop" disabled>Stop</button><button id="preset">Load example</button><span id="pstat" style="color:var(--mute);font-size:14px"></span></div>
     <textarea id="pcode" spellcheck="false" autocapitalize="off" autocomplete="off" aria-label="Program code"></textarea>
     <div id="perr" role="status"></div>
+    <small>Only paste code you trust: a program can do anything this page can, including driving the droid.</small>
     <details style="margin-top:10px"><summary>Commands you can use</summary>
     <pre style="font-size:13px;white-space:pre-wrap">await roll(heading, speed, seconds)   heading 0–359, speed -255–255
 await spin(degrees, seconds)          negative = other way
@@ -197,14 +198,22 @@ const sleep=ms=>new Promise(r=>setTimeout(r,ms));
 
 // One Sphero device. v1 = older BB-8 protocol, otherwise API v2.
 class Toy{
-  constructor(name,prefixes,key){Object.assign(this,{name,prefixes,key,dev:null,cmd:null,seq:0,buf:null,raw:[],v1:false,model:'',onMsg:null,labels:{}});this.q=Promise.resolve()}
+  constructor(name,prefixes,key){
+    Object.assign(this,{name,prefixes,key,dev:null,cmd:null,seq:0,buf:null,raw:[],v1:false,model:'',onMsg:null,labels:{},onDisc:()=>{}});
+    this.q=Promise.resolve();
+    // one handler of each kind per device: adding the same function twice is ignored, so reconnecting never doubles them
+    this.onData=e=>this.feed(new Uint8Array(e.target.value.buffer));
+    this.onData1=e=>this.feed1(new Uint8Array(e.target.value.buffer));
+    this.onGone=()=>{this.cmd=null;this.st('Disconnected',false,'Turned off, asleep or out of range');log(this.name+': disconnected');this.onDisc()};
+  }
   st(t,on,info=''){$(this.key+'state').textContent=t;$(this.key+'dot').classList.toggle('on',!!on);if(info!==null)$(this.key+'info').textContent=info}
   async connect(onDisc){
     this.st('Choose a device in the list',false);
     this.dev=await navigator.bluetooth.requestDevice({filters:this.prefixes.map(p=>({namePrefix:p})),optionalServices:[S1,S2,V1BLE,V1RC,'battery_service']});
     this.v1=this.dev.name.startsWith('BB-');
     this.model=this.dev.name.startsWith('BB-')?'BB-8':this.dev.name.startsWith('GB-')?'BB-9E':this.dev.name.startsWith('FB-')?'Force Band':'device';
-    this.dev.addEventListener('gattserverdisconnected',()=>{this.cmd=null;this.st('Disconnected',false,'Turned off, asleep or out of range');log(this.name+': disconnected');onDisc()});
+    this.onDisc=onDisc;this.buf=null;this.raw=[];this.labels={};this.q=Promise.resolve();
+    this.dev.addEventListener('gattserverdisconnected',this.onGone);
     this.st('Connecting…',false,this.dev.name);
     const g=await this.dev.gatt.connect();this.gatt=g;
     if(this.v1){
@@ -216,7 +225,7 @@ class Toy{
       const rc=await g.getPrimaryService(V1RC);
       this.cmd=await rc.getCharacteristic(V1CMD);
       const rsp=await rc.getCharacteristic(V1RSP);
-      rsp.addEventListener('characteristicvaluechanged',e=>this.feed1(new Uint8Array(e.target.value.buffer)));
+      rsp.addEventListener('characteristicvaluechanged',this.onData1);
       await rsp.startNotifications();
     }else{
       const u=await (await g.getPrimaryService(S2)).getCharacteristic(C5);
@@ -224,7 +233,7 @@ class Toy{
       log(this.name+': unlocked ('+this.model+')');
       const s1=await g.getPrimaryService(S1);this.s1=s1;
       this.cmd=await s1.getCharacteristic(C2);
-      this.cmd.addEventListener('characteristicvaluechanged',e=>this.feed(new Uint8Array(e.target.value.buffer)));
+      this.cmd.addEventListener('characteristicvaluechanged',this.onData);
       await this.cmd.startNotifications();
     }
     this.st('Connected',true,this.dev.name+' · '+this.model);
@@ -260,9 +269,9 @@ class Toy{
       const pk=r.splice(0,total);this.handle1(pk,isA);
     }
   }
-  handle1(pk,async){
+  handle1(pk,isAsync){
     const body=pk.slice(2,-1),ok=(0xFF-(body.reduce((a,b)=>a+b,0)&0xFF))===pk[pk.length-1];
-    if(async){log(`${this.name}: message type ${pk[2]} data: ${hex(pk.slice(5,-1))}`);return}
+    if(isAsync){log(`${this.name}: message type ${pk[2]} data: ${hex(pk.slice(5,-1))}`);return}
     const [mrsp,sq]=[pk[2],pk[3]],d=pk.slice(5,-1),label=this.labels[sq]||'';delete this.labels[sq];
     if(label==='quiet'&&mrsp===0&&ok)return;
     let txt=`${this.name}: ${label||'reply'} → ${ERR1[mrsp]??'error '+mrsp}`;
@@ -302,7 +311,7 @@ band.onMsg=p=>{if(p[1]===0x18&&p[2]===0x02){sensors(p.slice(4,-1));return true}r
 $('connect').addEventListener('click',async()=>{
   warn('');if(!needBT())return;
   try{await band.connect(()=>{streaming=false;forceStop('band disconnected');bothOn();$('stream').textContent='Start motion stream';$('stream').disabled=true;$('disc').disabled=true;$('connect').disabled=false});
-    try{const c3=await band.s1.getCharacteristic(C3);c3.addEventListener('characteristicvaluechanged',e=>log('Band channel 00010003: '+hex(new Uint8Array(e.target.value.buffer))));await c3.startNotifications()}catch(e){}
+    try{const c3=await band.s1.getCharacteristic(C3);c3.addEventListener('characteristicvaluechanged',onC3);await c3.startNotifications()}catch(e){}
     $('stream').disabled=false;$('disc').disabled=false;$('connect').disabled=true;bothOn();
     band.send(0x11,0x00);band.battery();
   }catch(e){btErr(band,e)}
@@ -312,6 +321,7 @@ $('stream').addEventListener('click',()=>{
   else{band.send(0x18,0x00,[0,0,0,0,0,0,0]);streaming=false;$('stream').textContent='Start motion stream';log('Band: motion data stopped')}
 });
 $('disc').addEventListener('click',()=>band.disconnect());
+function onC3(e){log('Band channel 00010003: '+hex(new Uint8Array(e.target.value.buffer)))}
 
 const f32=a=>{const d=new DataView(new Uint8Array(a).buffer);const v=[];for(let i=0;i+4<=a.length;i+=4)v.push(d.getFloat32(i,false));return v};
 function sensors(data){
@@ -335,10 +345,12 @@ drawLevel();bars('gyro',[['X',0],['Y',0],['Z',0]],1500,0);bars('accel',[['X',0],
 
 // ---------- Droid commands (one place for both models) ----------
 const droid=new Toy('Droid',['GB-','BB-'],'d');
+let curHead=0; // the droid's current heading, shared by pad, Force control and programs
 const D={
   wake(){if(droid.v1)droid.send(0x02,0x02,[1],'stabilization');else{droid.send(0x13,0x0D);droid.send(0x16,0x0C,[1])}},
   version(){if(droid.v1)droid.send(0x00,0x02,[],'version');else droid.send(0x11,0x00)},
   drive(speed,heading,back){
+    heading=((Math.round(heading)%360)+360)%360;curHead=heading;
     if(droid.v1)return droid.send(0x02,0x30,[speed,heading>>8,heading&0xFF,speed?1:0,back?1:0],'quiet');
     return droid.send(0x16,0x07,[speed,heading>>8,heading&0xFF,back?1:0]);
   },
@@ -352,7 +364,7 @@ const D={
 let moving=false;
 async function bb8move(m){
   if(moving)return;moving=true;log('Droid: move '+m);
-  const h=fHead|0,turn=d=>((h+d)%360+360)%360;
+  const h=curHead,turn=d=>((h+d)%360+360)%360;
   try{
     if(m==='spin'){for(let a=45;a<=720;a+=45){await D.drive(0,turn(a),false);await sleep(70)}}
     else if(m==='shake'){for(let i=0;i<4;i++){await D.drive(0,turn(35),false);await sleep(160);await D.drive(0,turn(-35),false);await sleep(160)}await D.drive(0,h,false)}
@@ -374,13 +386,13 @@ function drive(speed,heading,back){
   const go=()=>{if(!drvNext){drvBusy=false;return}const [s,h,b]=drvNext;drvNext=null;drvBusy=true;D.drive(s,h,b).then(go)};
   go();
 }
-function forceStop(why){if(!fOn)return;fOn=false;drive(0,fHead,false);$('fgo').textContent='Start Force control';$('fstat').textContent='Off';$('fspd').textContent='0';if(why)log('Force control off: '+why)}
+function forceStop(why){if(!fOn)return;fOn=false;drive(0,curHead,false);$('fgo').textContent='Start Force control';$('fstat').textContent='Off';$('fspd').textContent='0';if(why)log('Force control off: '+why)}
 function force(pi,ro,mag,now){
   if(!fOn||!droid.cmd)return;
   fSeen=now;const dt=fLast?Math.min(1,(now-fLast)/1000):0;fLast=now;
   if(pRun)return;
   if(mag>+$('thr').value&&now-fSwing>3000){
-    fSwing=now;fPause=now+(droid.v1?3200:2500);drive(0,fHead,false);
+    fSwing=now;fPause=now+(droid.v1?3200:2500);drive(0,curHead,false);
     if($('fanim').value==='prog'){log('Force: swing → my program');runProgram();return}
     let id=+$('fanim').value;
     if(id<0)id=droid.v1?ANIMS8[Math.floor(Math.random()*ANIMS8.length)][1]:ANIMS9E[Math.floor(Math.random()*ANIMS9E.length)][1];
@@ -415,14 +427,14 @@ $('dconnect').addEventListener('click',async()=>{
     D.wake();D.version();droid.battery();droidUI();droidOn(true);
   }catch(e){btErr(droid,e)}
 });
-$('ddisc').addEventListener('click',()=>{D.drive(0,0,false);droid.disconnect()});
-let lastHead=0;
+$('ddisc').addEventListener('click',async()=>{forceStop('disconnecting');pStopFlag=true;await D.drive(0,curHead,false);droid.disconnect()});
 document.querySelectorAll('.pad button[data-h]').forEach(b=>{
-  const h=+b.dataset.h;
-  b.addEventListener('pointerdown',e=>{e.preventDefault();lastHead=h;D.drive(+$('spd').value,h,false)});
-  ['pointerup','pointerleave','pointercancel'].forEach(t=>b.addEventListener(t,()=>D.drive(0,lastHead,false)));
+  const h=+b.dataset.h;let held=false;
+  b.addEventListener('pointerdown',e=>{e.preventDefault();held=true;try{b.setPointerCapture(e.pointerId)}catch(_){}D.drive(+$('spd').value,h,false)});
+  // only an arrow that was actually pressed sends a stop when released
+  ['pointerup','pointercancel','lostpointercapture'].forEach(t=>b.addEventListener(t,()=>{if(!held)return;held=false;D.drive(0,curHead,false)}));
 });
-$('stop').addEventListener('click',()=>D.drive(0,lastHead,false));
+$('stop').addEventListener('click',()=>{forceStop('stop pressed');pStopFlag=true;D.drive(0,curHead,false)});
 $('spd').addEventListener('input',e=>$('spdv').textContent=e.target.value);
 $('anims').addEventListener('click',e=>{const b=e.target.closest('button[data-a]');if(!b)return;const a=b.dataset.a;D.anim(droid.v1?a:+a);if(!droid.v1)log('Droid: animation '+b.textContent)});
 $('cols').innerHTML=COLS.map(([t,c],i)=>`<button class="sw" data-c="${i}" aria-label="${t}" style="background:rgb(${c})"></button>`).join('')+'<button id="head">Head light</button>';
@@ -434,7 +446,7 @@ $('fgo').addEventListener('click',()=>{
   if(fOn){forceStop('stopped');return}
   if(!band.cmd||!droid.cmd){warn('Connect both the band and the droid first.');return}
   if(!streaming){band.send(0x18,0x00,[0,100,0,0x00,0x07,0xFC,0x00]);streaming=true;$('stream').textContent='Stop motion stream';log('Band: motion data every 100 ms')}
-  fOn=true;fLast=0;fSeen=performance.now();fPause=0;$('fgo').textContent='Stop Force control';$('fstat').textContent='Holding';log('Force control on');
+  fOn=true;fHead=curHead;fLast=0;fSeen=performance.now();fPause=0;$('fgo').textContent='Stop Force control';$('fstat').textContent='Holding';log('Force control on');
 });
 [['fmax','fmaxv'],['fdz','fdzv']].forEach(([a,b])=>$(a).addEventListener('input',e=>$(b).textContent=e.target.value));
 
@@ -488,15 +500,16 @@ async function playByName(name){
   if(id===undefined)throw new Error('Unknown animation "'+name+'"');
   D.anim(id);log('Program: animation '+name);await wait(2.5);
 }
-const anyProxy=path=>new Proxy({},{get:(t,k)=>k==='play'?()=>playByName(path):anyProxy(k)});
 const API={
   roll:async(heading,speed,dur)=>{chk();pHead=norm(heading);const b=speed<0;await D.drive(clampB(Math.abs(speed)),pHead,b);if(dur!==undefined){await wait(dur);await D.drive(0,pHead,false)}},
-  spin:async(deg,dur=1)=>{chk();const steps=Math.max(1,Math.round(dur/0.06)),start=pHead;for(let i=1;i<=steps;i++){chk();await D.drive(0,norm(start+deg*i/steps),false);await sleep(dur*1000/steps)}pHead=norm(start+deg)},
+  spin:async(deg,dur=1)=>{chk();const start=pHead,t0=performance.now(),ms=Math.max(0,dur)*1000;
+    for(;;){chk();const f=ms?Math.min(1,(performance.now()-t0)/ms):1;await D.drive(0,norm(start+deg*f),false);if(f>=1)break;await sleep(30)}
+    pHead=norm(start+deg)},
   rawMotor:async(l,r,dur)=>{chk();const m=x=>x>0?1:x<0?2:0;
     if(droid.v1)await droid.send(0x02,0x33,[m(l),clampB(Math.abs(l)),m(r),clampB(Math.abs(r))],'quiet');
     else await droid.send(0x16,0x01,[m(l),clampB(Math.abs(l)),m(r),clampB(Math.abs(r))]);
     if(dur!==undefined){await wait(dur);if(droid.v1)await droid.send(0x02,0x33,[0,0,0,0],'quiet');else await droid.send(0x16,0x01,[0,0,0,0])}},
-  stopRoll:()=>{D.drive(0,pHead,false)},
+  stopRoll:()=>{D.drive(0,curHead,false)},
   setHeading:h=>{pHead=norm(h);D.drive(0,pHead,false)},
   getHeading:()=>pHead,
   setSpeed:s=>{D.drive(clampB(Math.abs(s)),pHead,s<0)},
@@ -505,9 +518,13 @@ const API={
   setFrontLed:c=>{chk();D.head((c.r||0)+(c.g||0)+(c.b||0)>0)},
   setStabilization:on=>{chk();if(droid.v1)droid.send(0x02,0x02,[on?1:0],'stabilization');else droid.send(0x16,0x0C,[on?1:0])},
   delay:s=>wait(s),
-  speak:(text,w=true)=>new Promise(res=>{chk();try{const u=new SpeechSynthesisUtterance(String(text));if(w){u.onend=res;u.onerror=res}speechSynthesis.speak(u);if(!w)res()}catch(e){res()}}),
+  speak:(text,w=true)=>new Promise((res,rej)=>{chk();const t=String(text);
+    try{const u=new SpeechSynthesisUtterance(t);let done=false;const fin=()=>{if(done)return;done=true;clearInterval(iv);clearTimeout(to);res()};
+      // Android sometimes never reports the end of speech: give up after a generous time
+      const to=setTimeout(fin,2000+t.length*120);
+      const iv=setInterval(()=>{if(pStopFlag||!droid.cmd){done=true;clearInterval(iv);clearTimeout(to);try{speechSynthesis.cancel()}catch(_){}rej(new Stopped())}},100);
+      u.onend=fin;u.onerror=fin;speechSynthesis.speak(u);if(!w)fin()}catch(e){res()}}),
   playAnimation:playByName,
-  Animation:new Proxy({},{get:()=>anyProxy('')}),
   getRandomColor:()=>({r:Math.floor(Math.random()*256),g:Math.floor(Math.random()*256),b:Math.floor(Math.random()*256)}),
   getRandomInt:(a,b)=>a+Math.floor(Math.random()*(b-a+1)),
   print:(...x)=>log('Program: '+x.join(' ')),
@@ -520,10 +537,10 @@ async function runProgram(){
   $('perr').textContent='';const code=$('pcode').value;
   let fn;try{fn=new AsyncFn(...Object.keys(API),code+'\n;if(typeof startProgram==="function"){await startProgram();}')}
   catch(e){$('perr').textContent='Code error: '+e.message;return}
-  pRun=true;pStopFlag=false;pHead=Math.round(fHead);$('prun').disabled=true;$('pstop').disabled=false;$('pstat').textContent='Running…';log('Program started');
+  pRun=true;pStopFlag=false;pHead=curHead;$('prun').disabled=true;$('pstop').disabled=false;$('pstat').textContent='Running…';log('Program started');
   try{await fn(...Object.values(API));log('Program finished')}
   catch(e){if(e instanceof Stopped)log('Program stopped');else{$('perr').textContent='Error: '+e.message;log('Program error: '+e.message)}}
-  finally{try{speechSynthesis.cancel()}catch(e){}if(droid.cmd)D.drive(0,pHead,false);fHead=pHead;pRun=false;$('prun').disabled=false;$('pstop').disabled=true;$('pstat').textContent=''}
+  finally{try{speechSynthesis.cancel()}catch(e){}if(droid.cmd)D.drive(0,curHead,false);pRun=false;$('prun').disabled=false;$('pstop').disabled=true;$('pstat').textContent=''}
 }
 try{$('pcode').value=localStorage.getItem('fb-program')||EXAMPLE}catch(e){$('pcode').value=EXAMPLE}
 $('pcode').addEventListener('input',()=>{try{localStorage.setItem('fb-program',$('pcode').value)}catch(e){}});
