@@ -1,6 +1,6 @@
 # force-band
 
-Bring the Star Wars Force Band (Sphero) back to life and use it to control a Sphero BB-9E, from an Android phone with Chrome.
+Bring the Star Wars Force Band (Sphero) back to life and use it to control a Sphero BB-9E, from an Android phone with Chrome, or an iPhone with the free Bluefy browser (Safari has no Web Bluetooth).
 
 - **Band Explorer** (`index.html`): connects to the band over Web Bluetooth, unlocks it, and shows live tilt, swing and rotation.
 - Live page: https://mryang03-sys.github.io/force-band/
