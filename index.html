@@ -65,7 +65,7 @@ input[type=range]{width:min(260px,100%);height:44px}
 <body>
 <header class="top">
   <h1>Force Band Explorer</h1>
-  <p>Connect the Force Band to see its live motion, and the BB-9E to drive it. Use Chrome on Android with Bluetooth on, and close Sphero Edu and nRF Connect first.</p>
+  <p>Connect the Force Band to see its live motion, and a BB-9E or BB-8 to drive it. Use Chrome on Android with Bluetooth on, and close Sphero Edu and nRF Connect first.</p>
   <div class="row conn">
     <span class="lbl">Force Band</span>
     <button class="main" id="connect">Connect band</button>
@@ -75,7 +75,7 @@ input[type=range]{width:min(260px,100%);height:44px}
     <div class="status"><span class="dot" id="bdot"></span><b id="bstate">Not connected</b> <span id="binfo"></span></div>
   </div>
   <div class="row conn">
-    <span class="lbl">BB-9E droid</span>
+    <span class="lbl">Droid (BB-9E or BB-8)</span>
     <button class="main" id="dconnect">Connect droid</button>
     <button id="ddisc" disabled>Disconnect</button>
     <div class="status"><span class="dot" id="ddot"></span><b id="dstate">Not connected</b> <span id="dinfo"></span></div>
@@ -101,7 +101,7 @@ input[type=range]{width:min(260px,100%);height:44px}
   </section>
 
   <section class="card droid-off" id="drive">
-    <h2>Drive the BB-9E</h2><small>Hold an arrow to roll; let go to stop. Directions are relative to where the droid was aimed when it woke.</small>
+    <h2>Drive the droid</h2><small>Hold an arrow to roll; let go to stop. Directions are relative to where the droid was aimed when it woke.</small>
     <div class="pad">
       <span></span><button data-h="0" aria-label="Forward">▲</button><span></span>
       <button data-h="270" aria-label="Left">◀</button><button class="stop" id="stop" aria-label="Stop">■</button><button data-h="90" aria-label="Right">▶</button>
@@ -113,7 +113,7 @@ input[type=range]{width:min(260px,100%);height:44px}
   </section>
 
   <section class="card droid-off" id="animcard">
-    <h2>BB-9E animations</h2><small>Built-in moves stored on the droid</small>
+    <h2 id="animtitle">Droid moves</h2><small id="animsub">Connect a droid to see its moves</small>
     <div class="anims" id="anims"></div>
   </section>
 
@@ -147,11 +147,23 @@ input[type=range]{width:min(260px,100%);height:44px}
 
 <script>
 {
+// ---- Bluetooth IDs ----
+// Newer Sphero protocol (API v2): Force Band, BB-9E
 const S1='00010001-574f-4f20-5370-6865726f2121',C2='00010002-574f-4f20-5370-6865726f2121',C3='00010003-574f-4f20-5370-6865726f2121';
 const S2='00020001-574f-4f20-5370-6865726f2121',C5='00020005-574f-4f20-5370-6865726f2121';
+// Older Sphero protocol (API v1): BB-8
+const V1BLE='22bb746f-2bb0-7554-2d6f-726568705327',V1RC='22bb746f-2ba0-7554-2d6f-726568705327';
+const V1DOS='22bb746f-2bbd-7554-2d6f-726568705327',V1TX='22bb746f-2bb2-7554-2d6f-726568705327',V1WAKE='22bb746f-2bbf-7554-2d6f-726568705327';
+const V1CMD='22bb746f-2ba1-7554-2d6f-726568705327',V1RSP='22bb746f-2ba6-7554-2d6f-726568705327';
+
 const $=id=>document.getElementById(id);
 const ERR={0:'ok',1:'bad device id',2:'command not supported',3:'not yet implemented',4:'restricted',5:'bad data length',6:'failed',7:'bad parameter',8:'busy',9:'bad target',10:'target unavailable'};
-const ANIMS=[['Scan sweep',2],['Angry',7],['Greetings',11],['Yes',4],['No',1],['Excited',9],['Scared',3],['Laugh',28],['Taunting',37],['Bow',20],['Surprised',15],['Fiery',10]];
+const ERR1={0:'ok',1:'error',2:'bad checksum',3:'fragment',4:'unknown command',5:'unsupported',6:'bad format',7:'bad value',8:'failed',9:'unknown device',0x31:'battery too low'};
+const ANIMS9E=[['Scan sweep',2],['Angry',7],['Greetings',11],['Yes',4],['No',1],['Excited',9],['Scared',3],['Laugh',28],['Taunting',37],['Bow',20],['Surprised',15],['Fiery',10]];
+// BB-8 has no stored animations reachable over Bluetooth, so the page plays its own moves
+const ANIMS8=[['Spin','spin'],['Shake (no)','shake'],['Nod (yes)','nod'],['Excited','excited'],['Rainbow','rainbow'],['Wiggle','wiggle']];
+// swing dropdown value -> BB-8 move
+const SWING8={11:'excited',7:'shake',9:'excited',28:'spin',2:'wiggle'};
 const COLS=[['Red',[255,0,0]],['Green',[0,255,0]],['Blue',[0,80,255]],['White',[255,255,255]],['Off',[0,0,0]]];
 let swings=0,peak=0,n=0,lastHit=0,streaming=false;
 
@@ -160,48 +172,93 @@ function log(t){const ts=new Date().toLocaleTimeString([], {hour12:false});logLi
 const hex=a=>Array.from(a,b=>b.toString(16).padStart(2,'0').toUpperCase()).join(' ');
 function warn(t){const w=$('warn');w.textContent=t;w.style.display=t?'block':'none'}
 function unesc(a){const o=[];for(let i=0;i<a.length;i++){if(a[i]===0xAB&&i+1<a.length)o.push(a[++i]|0x88);else o.push(a[i])}return o}
+const sleep=ms=>new Promise(r=>setTimeout(r,ms));
 
-// One Sphero device (band or droid): unlock, packets, reassembly
+// One Sphero device. v1 = older BB-8 protocol, otherwise API v2.
 class Toy{
-  constructor(name,prefix,key){Object.assign(this,{name,prefix,key,dev:null,cmd:null,seq:0,buf:null,onMsg:null});this.q=Promise.resolve()}
+  constructor(name,prefixes,key){Object.assign(this,{name,prefixes,key,dev:null,cmd:null,seq:0,buf:null,raw:[],v1:false,model:'',onMsg:null,labels:{}});this.q=Promise.resolve()}
   st(t,on,info=''){$(this.key+'state').textContent=t;$(this.key+'dot').classList.toggle('on',!!on);if(info!==null)$(this.key+'info').textContent=info}
   async connect(onDisc){
-    this.st('Choose '+this.prefix+'… in the list',false);
-    this.dev=await navigator.bluetooth.requestDevice({filters:[{namePrefix:this.prefix}],optionalServices:[S1,S2,'battery_service']});
+    this.st('Choose a device in the list',false);
+    this.dev=await navigator.bluetooth.requestDevice({filters:this.prefixes.map(p=>({namePrefix:p})),optionalServices:[S1,S2,V1BLE,V1RC,'battery_service']});
+    this.v1=this.dev.name.startsWith('BB-');
+    this.model=this.dev.name.startsWith('BB-')?'BB-8':this.dev.name.startsWith('GB-')?'BB-9E':this.dev.name.startsWith('FB-')?'Force Band':'device';
     this.dev.addEventListener('gattserverdisconnected',()=>{this.cmd=null;this.st('Disconnected',false,'Turned off, asleep or out of range');log(this.name+': disconnected');onDisc()});
     this.st('Connecting…',false,this.dev.name);
-    const g=await this.dev.gatt.connect();
-    const u=await (await g.getPrimaryService(S2)).getCharacteristic(C5);
-    await u.writeValueWithResponse(new TextEncoder().encode('usetheforce...band'));
-    log(this.name+': unlocked');
-    const s1=await g.getPrimaryService(S1);
-    this.cmd=await s1.getCharacteristic(C2);
-    this.cmd.addEventListener('characteristicvaluechanged',e=>this.feed(new Uint8Array(e.target.value.buffer)));
-    await this.cmd.startNotifications();
-    this.gatt=g;this.s1=s1;
-    this.st('Connected',true,this.dev.name);
+    const g=await this.dev.gatt.connect();this.gatt=g;
+    if(this.v1){
+      const ble=await g.getPrimaryService(V1BLE);
+      await (await ble.getCharacteristic(V1DOS)).writeValueWithResponse(new TextEncoder().encode('011i3'));
+      try{await (await ble.getCharacteristic(V1TX)).writeValueWithResponse(new Uint8Array([7]))}catch(e){}
+      try{await (await ble.getCharacteristic(V1WAKE)).writeValueWithResponse(new Uint8Array([1]))}catch(e){}
+      log(this.name+': unlocked ('+this.model+', older Sphero protocol)');
+      const rc=await g.getPrimaryService(V1RC);
+      this.cmd=await rc.getCharacteristic(V1CMD);
+      const rsp=await rc.getCharacteristic(V1RSP);
+      rsp.addEventListener('characteristicvaluechanged',e=>this.feed1(new Uint8Array(e.target.value.buffer)));
+      await rsp.startNotifications();
+    }else{
+      const u=await (await g.getPrimaryService(S2)).getCharacteristic(C5);
+      await u.writeValueWithResponse(new TextEncoder().encode('usetheforce...band'));
+      log(this.name+': unlocked ('+this.model+')');
+      const s1=await g.getPrimaryService(S1);this.s1=s1;
+      this.cmd=await s1.getCharacteristic(C2);
+      this.cmd.addEventListener('characteristicvaluechanged',e=>this.feed(new Uint8Array(e.target.value.buffer)));
+      await this.cmd.startNotifications();
+    }
+    this.st('Connected',true,this.dev.name+' · '+this.model);
   }
+  // ---- API v2 packets ----
   packet(did,cid,data=[]){
     const body=[0x0A,did,cid,this.seq++&0xFF,...data];
     body.push(0xFF-(body.reduce((a,b)=>a+b,0)&0xFF));
     const out=[0x8D];for(const b of body){if(b===0x8D||b===0xD8||b===0xAB)out.push(0xAB,b&0x77);else out.push(b)}
     out.push(0xD8);return new Uint8Array(out);
   }
-  send(did,cid,data){
+  // ---- API v1 packets: FF FF DID CID SEQ DLEN data CHK ----
+  packet1(did,cid,data=[],label=''){
+    const sq=this.seq++&0xFF;this.labels[sq]=label;
+    const body=[did,cid,sq,data.length+1,...data];
+    return new Uint8Array([0xFF,0xFF,...body,0xFF-(body.reduce((a,b)=>a+b,0)&0xFF)]);
+  }
+  send(did,cid,data,label){
+    const p=this.v1?this.packet1(did,cid,data,label):this.packet(did,cid,data);
     // queue writes so two commands never collide on the radio
-    this.q=this.q.then(()=>this.cmd&&this.cmd.writeValueWithResponse(this.packet(did,cid,data))).catch(e=>log(this.name+': send failed: '+e.message));
+    this.q=this.q.then(async()=>{if(!this.cmd)return;for(let i=0;i<p.length;i+=20)await this.cmd.writeValueWithResponse(p.slice(i,i+20))}).catch(e=>log(this.name+': send failed: '+e.message));
     return this.q;
   }
   feed(bytes){for(const b of bytes){if(b===0x8D){this.buf=[];continue}if(this.buf===null)continue;if(b===0xD8){this.handle(unesc(this.buf));this.buf=null;continue}this.buf.push(b)}}
+  feed1(bytes){
+    const r=this.raw;r.push(...bytes);
+    for(;;){
+      let i=0;while(i+1<r.length&&!(r[i]===0xFF&&(r[i+1]===0xFF||r[i+1]===0xFE)))i++;
+      if(i)r.splice(0,i);
+      if(r.length<5)return;
+      const isA=r[1]===0xFE,len=isA?((r[3]<<8)|r[4]):r[4],total=5+len;
+      if(r.length<total)return;
+      const pk=r.splice(0,total);this.handle1(pk,isA);
+    }
+  }
+  handle1(pk,async){
+    const body=pk.slice(2,-1),ok=(0xFF-(body.reduce((a,b)=>a+b,0)&0xFF))===pk[pk.length-1];
+    if(async){log(`${this.name}: message type ${pk[2]} data: ${hex(pk.slice(5,-1))}`);return}
+    const [mrsp,sq]=[pk[2],pk[3]],d=pk.slice(5,-1),label=this.labels[sq]||'';delete this.labels[sq];
+    if(label==='quiet'&&mrsp===0&&ok)return;
+    let txt=`${this.name}: ${label||'reply'} → ${ERR1[mrsp]??'error '+mrsp}`;
+    if(label==='version'&&mrsp===0&&d.length>=5){const v=`${d[3]}.${d[4]}`;txt+='  firmware '+v;$(this.key+'info').textContent=this.dev.name+' · '+this.model+' · firmware '+v}
+    else if(d.length)txt+='  data: '+hex(d);
+    if(!ok)txt+='  [bad checksum]';log(txt);
+  }
   handle(p){
     if(p.length<5)return;
     const ok=(0xFF-(p.slice(0,-1).reduce((a,b)=>a+b,0)&0xFF))===p[p.length-1];
     if(this.onMsg&&ok&&this.onMsg(p))return;
     const [flags,did,cid,sq]=p;
     if((flags&1)&&did===0x16&&cid===0x07&&p[4]===0)return; // quiet: drive ok
-    if(!(flags&1)&&did===0x17&&cid===0x11){log(this.name+': animation '+((p[4]<<8)|p[5])+' finished');return}let txt=`${this.name}: DID ${did.toString(16).padStart(2,'0')} CID ${cid.toString(16).padStart(2,'0')} seq ${sq}`;
+    if(!(flags&1)&&did===0x17&&cid===0x11){log(this.name+': animation '+((p[4]<<8)|p[5])+' finished');return}
+    let txt=`${this.name}: DID ${did.toString(16).padStart(2,'0')} CID ${cid.toString(16).padStart(2,'0')} seq ${sq}`;
     if(flags&1){const e=p[4];txt+=` → ${ERR[e]??'error '+e}`;const d=p.slice(5,-1);
-      if(did===0x11&&cid===0x00&&e===0&&d.length>=6){const v=[0,2,4].map(i=>(d[i]<<8)|d[i+1]).join('.');txt+='  firmware '+v;$(this.key+'info').textContent=this.dev.name+' · firmware '+v}
+      if(did===0x11&&cid===0x00&&e===0&&d.length>=6){const v=[0,2,4].map(i=>(d[i]<<8)|d[i+1]).join('.');txt+='  firmware '+v;$(this.key+'info').textContent=this.dev.name+' · '+this.model+' · firmware '+v}
       else if(d.length)txt+='  data: '+hex(d)}
     else txt+='  (unrequested) data: '+hex(p.slice(4,-1));
     if(!ok)txt+='  [bad checksum]';log(txt);
@@ -219,7 +276,7 @@ function btErr(t,e){
 function needBT(){if('bluetooth' in navigator)return true;warn('This browser has no Web Bluetooth. Open this page in Chrome on Android.');return false}
 
 // ---------- Force Band ----------
-const band=new Toy('Band','FB-','b');
+const band=new Toy('Band',['FB-'],'b');
 band.onMsg=p=>{if(p[1]===0x18&&p[2]===0x02){sensors(p.slice(4,-1));return true}return false};
 $('connect').addEventListener('click',async()=>{
   warn('');if(!needBT())return;
@@ -248,13 +305,52 @@ function sensors(data){
   $('samples').textContent=n;
   lastPi=pi;lastRo=ro;force(pi,ro,mag,now);
 }
+function bars(id,rows,max,dp){$(id).innerHTML=rows.map(([k,val])=>{const f=Math.max(-1,Math.min(1,val/max)),w=Math.abs(f)*50;return `<div class="bar"><span>${k}</span><div class="track"><i style="left:${f<0?50-w:50}%;width:${w}%"></i></div><span>${val.toFixed(dp)}</span></div>`}).join('')}
+function drawLevel(pi=0,ro=0,ya=0){
+  const c=110,R=95,cl=x=>Math.max(-45,Math.min(45,x)),bx=c+cl(ro)/45*(R-18),by=c+cl(pi)/45*(R-18),yr=(ya-90)*Math.PI/180;
+  $('level').innerHTML=`<circle cx="${c}" cy="${c}" r="${R}" fill="none" stroke="currentColor" stroke-opacity=".25" stroke-width="2"/><circle cx="${c}" cy="${c}" r="${R/2}" fill="none" stroke="currentColor" stroke-opacity=".15"/><line x1="${c-R}" y1="${c}" x2="${c+R}" y2="${c}" stroke="currentColor" stroke-opacity=".15"/><line x1="${c}" y1="${c-R}" x2="${c}" y2="${c+R}" stroke="currentColor" stroke-opacity=".15"/><circle cx="${c+Math.cos(yr)*(R+2)}" cy="${c+Math.sin(yr)*(R+2)}" r="6" fill="#e0115f"/><circle cx="${bx}" cy="${by}" r="16" fill="#0b1f4b" stroke="#fff" stroke-width="3"/>`;
+}
+drawLevel();bars('gyro',[['X',0],['Y',0],['Z',0]],1500,0);bars('accel',[['X',0],['Y',0],['Z',0]],2,2);
+
+// ---------- Droid commands (one place for both models) ----------
+const droid=new Toy('Droid',['GB-','BB-'],'d');
+const D={
+  wake(){if(droid.v1)droid.send(0x02,0x02,[1],'stabilization');else{droid.send(0x13,0x0D);droid.send(0x16,0x0C,[1])}},
+  version(){if(droid.v1)droid.send(0x00,0x02,[],'version');else droid.send(0x11,0x00)},
+  drive(speed,heading,back){
+    if(droid.v1)return droid.send(0x02,0x30,[speed,heading>>8,heading&0xFF,speed?1:0,back?1:0],'quiet');
+    return droid.send(0x16,0x07,[speed,heading>>8,heading&0xFF,back?1:0]);
+  },
+  body(c){if(droid.v1)droid.send(0x02,0x20,c,'body light');else droid.send(0x1A,0x0E,[0x00,0x07,...c])},
+  head(on){if(droid.v1)droid.send(0x02,0x21,[on?255:0],'aim light');else droid.send(0x1A,0x0E,[0x00,0x10,on?255:0])},
+  anim(id){
+    if(droid.v1){bb8move(typeof id==='string'?id:(SWING8[id]||'excited'));return}
+    droid.send(0x17,0x05,[id>>8,id&0xFF]);
+  }
+};
+let moving=false;
+async function bb8move(m){
+  if(moving)return;moving=true;log('Droid: move '+m);
+  const h=fHead|0,turn=d=>((h+d)%360+360)%360;
+  try{
+    if(m==='spin'){for(let a=45;a<=720;a+=45){await D.drive(0,turn(a),false);await sleep(70)}}
+    else if(m==='shake'){for(let i=0;i<4;i++){await D.drive(0,turn(35),false);await sleep(160);await D.drive(0,turn(-35),false);await sleep(160)}await D.drive(0,h,false)}
+    else if(m==='nod'){for(let i=0;i<2;i++){await D.drive(50,h,false);await sleep(220);await D.drive(50,h,true);await sleep(220)}await D.drive(0,h,false)}
+    else if(m==='wiggle'){for(let i=0;i<3;i++){await D.drive(60,turn(30),false);await sleep(250);await D.drive(60,turn(-30),false);await sleep(250)}await D.drive(0,h,false)}
+    else if(m==='rainbow'){for(const c of [[255,0,0],[255,128,0],[255,255,0],[0,255,0],[0,120,255],[160,0,255],[255,255,255]]){D.body(c);await sleep(200)}}
+    else{ // excited
+      for(let a=60;a<=360;a+=60){D.body(a%120?[255,128,0]:[255,255,255]);await D.drive(0,turn(a),false);await sleep(90)}
+      for(let i=0;i<2;i++){await D.drive(70,h,false);await sleep(180);await D.drive(70,h,true);await sleep(180)}
+      await D.drive(0,h,false);D.body([255,255,255]);
+    }
+  }finally{moving=false}
+}
 
 // ---------- Force control: band -> droid ----------
 let fOn=false,p0=0,r0=0,lastPi=0,lastRo=0,fHead=0,fLast=0,fSwing=0,fPause=0,fSeen=0,drvBusy=false,drvNext=null;
 function drive(speed,heading,back){
   drvNext=[speed,heading,back];if(drvBusy)return;
-  const go=()=>{if(!drvNext){drvBusy=false;return}const [s,h,b]=drvNext;drvNext=null;drvBusy=true;
-    droid.send(0x16,0x07,[s,h>>8,h&0xFF,b?1:0]).then(go)};
+  const go=()=>{if(!drvNext){drvBusy=false;return}const [s,h,b]=drvNext;drvNext=null;drvBusy=true;D.drive(s,h,b).then(go)};
   go();
 }
 function forceStop(why){if(!fOn)return;fOn=false;drive(0,fHead,false);$('fgo').textContent='Start Force control';$('fstat').textContent='Off';$('fspd').textContent='0';if(why)log('Force control off: '+why)}
@@ -262,11 +358,12 @@ function force(pi,ro,mag,now){
   if(!fOn||!droid.cmd)return;
   fSeen=now;const dt=fLast?Math.min(1,(now-fLast)/1000):0;fLast=now;
   if(mag>+$('thr').value&&now-fSwing>3000){
-    fSwing=now;fPause=now+2500;drive(0,fHead,false);
-    let id=+$('fanim').value;if(id<0)id=ANIMS[Math.floor(Math.random()*ANIMS.length)][1];
-    droid.send(0x17,0x05,[id>>8,id&0xFF]);$('fstat').textContent='Animation';log('Force: swing → animation '+id);return;
+    fSwing=now;fPause=now+(droid.v1?3200:2500);drive(0,fHead,false);
+    let id=+$('fanim').value;
+    if(id<0)id=droid.v1?ANIMS8[Math.floor(Math.random()*ANIMS8.length)][1]:ANIMS9E[Math.floor(Math.random()*ANIMS9E.length)][1];
+    setTimeout(()=>D.anim(id),120);$('fstat').textContent='Animation';log('Force: swing → '+id);return;
   }
-  if(now<fPause)return;
+  if(now<fPause||moving)return;
   const dz=+$('fdz').value,span=Math.max(5,45-dz);
   let dp=(pi-p0)*($('finvp').checked?-1:1),dr=(ro-r0)*($('finvr').checked?-1:1);
   const amt=x=>Math.abs(x)<=dz?0:Math.sign(x)*Math.min(1,(Math.abs(x)-dz)/span);
@@ -277,17 +374,38 @@ function force(pi,ro,mag,now){
   $('fstat').textContent=spd?(f<0?'Backward':'Forward'):(t?'Turning':'Holding');$('fspd').textContent=spd;$('fhead').textContent=Math.round(fHead)+'°';
 }
 setInterval(()=>{if(fOn&&performance.now()-fSeen>1500)forceStop('no motion data from the band')},500);
-function bars(id,rows,max,dp){$(id).innerHTML=rows.map(([k,val])=>{const f=Math.max(-1,Math.min(1,val/max)),w=Math.abs(f)*50;return `<div class="bar"><span>${k}</span><div class="track"><i style="left:${f<0?50-w:50}%;width:${w}%"></i></div><span>${val.toFixed(dp)}</span></div>`}).join('')}
-function drawLevel(pi=0,ro=0,ya=0){
-  const c=110,R=95,cl=x=>Math.max(-45,Math.min(45,x)),bx=c+cl(ro)/45*(R-18),by=c+cl(pi)/45*(R-18),yr=(ya-90)*Math.PI/180;
-  $('level').innerHTML=`<circle cx="${c}" cy="${c}" r="${R}" fill="none" stroke="currentColor" stroke-opacity=".25" stroke-width="2"/><circle cx="${c}" cy="${c}" r="${R/2}" fill="none" stroke="currentColor" stroke-opacity=".15"/><line x1="${c-R}" y1="${c}" x2="${c+R}" y2="${c}" stroke="currentColor" stroke-opacity=".15"/><line x1="${c}" y1="${c-R}" x2="${c}" y2="${c+R}" stroke="currentColor" stroke-opacity=".15"/><circle cx="${c+Math.cos(yr)*(R+2)}" cy="${c+Math.sin(yr)*(R+2)}" r="6" fill="#e0115f"/><circle cx="${bx}" cy="${by}" r="16" fill="#0b1f4b" stroke="#fff" stroke-width="3"/>`;
-}
-drawLevel();bars('gyro',[['X',0],['Y',0],['Z',0]],1500,0);bars('accel',[['X',0],['Y',0],['Z',0]],2,2);
 
-// ---------- BB-9E ----------
-const droid=new Toy('Droid','GB-','d');
+// ---------- droid UI ----------
 const bothOn=()=>$('force').classList.toggle('droid-off',!(band.cmd&&droid.cmd));
+function droidUI(){
+  const v1=droid.v1;
+  $('animtitle').textContent=v1?'BB-8 moves':'BB-9E animations';
+  $('animsub').textContent=v1?'BB-8 has no stored animations we can reach, so these are moves the page performs':'Built-in moves stored on the droid';
+  $('anims').innerHTML=(v1?ANIMS8:ANIMS9E).map(([t,id])=>`<button data-a="${id}">${t}</button>`).join('');
+  $('head').textContent=v1?'Aim light':'Head light';
+  $('fanim').querySelectorAll('option').forEach(o=>{const base=o.dataset.t||(o.dataset.t=o.textContent);o.textContent=v1&&o.value!=='-1'?base+' (BB-8: '+(SWING8[o.value]||'excited')+')':base});
+}
 const droidOn=on=>{$('drive').classList.toggle('droid-off',!on);$('animcard').classList.toggle('droid-off',!on);$('ddisc').disabled=!on;$('dconnect').disabled=on;if(!on)forceStop('droid disconnected');bothOn()};
+$('dconnect').addEventListener('click',async()=>{
+  warn('');if(!needBT())return;
+  try{await droid.connect(()=>droidOn(false));
+    D.wake();D.version();droid.battery();droidUI();droidOn(true);
+  }catch(e){btErr(droid,e)}
+});
+$('ddisc').addEventListener('click',()=>{D.drive(0,0,false);droid.disconnect()});
+let lastHead=0;
+document.querySelectorAll('.pad button[data-h]').forEach(b=>{
+  const h=+b.dataset.h;
+  b.addEventListener('pointerdown',e=>{e.preventDefault();lastHead=h;D.drive(+$('spd').value,h,false)});
+  ['pointerup','pointerleave','pointercancel'].forEach(t=>b.addEventListener(t,()=>D.drive(0,lastHead,false)));
+});
+$('stop').addEventListener('click',()=>D.drive(0,lastHead,false));
+$('spd').addEventListener('input',e=>$('spdv').textContent=e.target.value);
+$('anims').addEventListener('click',e=>{const b=e.target.closest('button[data-a]');if(!b)return;const a=b.dataset.a;D.anim(droid.v1?a:+a);if(!droid.v1)log('Droid: animation '+b.textContent)});
+$('cols').innerHTML=COLS.map(([t,c],i)=>`<button class="sw" data-c="${i}" aria-label="${t}" style="background:rgb(${c})"></button>`).join('')+'<button id="head">Head light</button>';
+$('cols').addEventListener('click',e=>{const b=e.target.closest('button[data-c]');if(!b)return;D.body(COLS[+b.dataset.c][1]);log('Droid: body light '+COLS[+b.dataset.c][0])});
+let headOn=false;
+$('head').addEventListener('click',()=>{headOn=!headOn;D.head(headOn);log('Droid: '+$('head').textContent.toLowerCase()+' '+(headOn?'on':'off'))});
 $('fzero').addEventListener('click',()=>{p0=lastPi;r0=lastRo;log(`Force: neutral set (pitch ${p0.toFixed(0)}°, roll ${r0.toFixed(0)}°)`)});
 $('fgo').addEventListener('click',()=>{
   if(fOn){forceStop('stopped');return}
@@ -296,31 +414,6 @@ $('fgo').addEventListener('click',()=>{
   fOn=true;fLast=0;fSeen=performance.now();fPause=0;$('fgo').textContent='Stop Force control';$('fstat').textContent='Holding';log('Force control on');
 });
 [['fmax','fmaxv'],['fdz','fdzv']].forEach(([a,b])=>$(a).addEventListener('input',e=>$(b).textContent=e.target.value));
-$('dconnect').addEventListener('click',async()=>{
-  warn('');if(!needBT())return;
-  try{await droid.connect(()=>droidOn(false));
-    droid.send(0x13,0x0D);          // wake
-    droid.send(0x16,0x0C,[1]);      // stabilization on
-    droid.send(0x11,0x00);droid.battery();
-    droidOn(true);
-  }catch(e){btErr(droid,e)}
-});
-$('ddisc').addEventListener('click',()=>{roll(0,0);droid.disconnect()});
-function roll(speed,heading){droid.send(0x16,0x07,[speed,heading>>8,heading&0xFF,0])}
-let lastHead=0;
-document.querySelectorAll('.pad button[data-h]').forEach(b=>{
-  const h=+b.dataset.h;
-  b.addEventListener('pointerdown',e=>{e.preventDefault();lastHead=h;roll(+$('spd').value,h)});
-  ['pointerup','pointerleave','pointercancel'].forEach(t=>b.addEventListener(t,()=>roll(0,lastHead)));
-});
-$('stop').addEventListener('click',()=>roll(0,lastHead));
-$('spd').addEventListener('input',e=>$('spdv').textContent=e.target.value);
-$('anims').innerHTML=ANIMS.map(([t,id])=>`<button data-a="${id}">${t}</button>`).join('');
-$('anims').addEventListener('click',e=>{const b=e.target.closest('button[data-a]');if(!b)return;const id=+b.dataset.a;droid.send(0x17,0x05,[id>>8,id&0xFF]);log('Droid: animation '+b.textContent)});
-$('cols').innerHTML=COLS.map(([t,c],i)=>`<button class="sw" data-c="${i}" aria-label="${t}" style="background:rgb(${c})"></button>`).join('')+'<button id="head">Head light</button>';
-$('cols').addEventListener('click',e=>{const b=e.target.closest('button[data-c]');if(!b)return;const c=COLS[+b.dataset.c][1];droid.send(0x1A,0x0E,[0x00,0x07,...c]);log('Droid: body light '+COLS[+b.dataset.c][0])});
-let headOn=false;
-document.addEventListener('click',e=>{if(e.target.id!=='head')return;headOn=!headOn;droid.send(0x1A,0x0E,[0x00,0x10,headOn?255:0]);log('Droid: head light '+(headOn?'on':'off'))});
 
 // ---------- misc ----------
 $('thr').addEventListener('input',e=>$('thrv').textContent=e.target.value);
