@@ -568,7 +568,8 @@ if(!('bluetooth' in navigator))warn('Web Bluetooth isn\'t available here. Open t
 // ---- App mode: offline support, Install button, keep the screen on while connected ----
 {
   const $=id=>document.getElementById(id);
-  if('serviceWorker' in navigator)navigator.serviceWorker.register('sw.js').catch(()=>{});
+  const native=!!(window.Capacitor&&Capacitor.isNativePlatform&&Capacitor.isNativePlatform());
+  if(!native&&'serviceWorker' in navigator)navigator.serviceWorker.register('sw.js').catch(()=>{});
   const standalone=matchMedia('(display-mode: standalone)').matches;
   let prompt=null;
   addEventListener('beforeinstallprompt',e=>{e.preventDefault();prompt=e;if(!standalone)$('appbar').hidden=false});

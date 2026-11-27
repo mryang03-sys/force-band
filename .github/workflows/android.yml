@@ -1,0 +1,71 @@
+# Builds the Force Band Android app (APK) in the cloud and publishes it as a GitHub Release.
+# Download on your phone: https://github.com/mryang03-sys/force-band/releases/latest/download/force-band.apk
+name: Android app
+
+on:
+  push:
+    branches: [main]
+    paths: ['index.html', 'native/**', '.github/workflows/android.yml']
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: native
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+
+      - name: Install Capacitor and the Bluetooth plugin
+        run: npm install --no-audit --no-fund
+
+      - name: Build the web part (page + native Bluetooth layer)
+        run: |
+          mkdir -p www
+          cp ../index.html ../manifest.webmanifest www/
+          cp -r ../icons www/
+          npx esbuild entry.mjs --bundle --format=iife --target=es2020 --outfile=www/native.js
+          # load the native Bluetooth layer before the page's own script
+          sed -i 's|<meta charset="utf-8">|<meta charset="utf-8">\n<script src="native.js"></script>|' www/index.html
+          grep -q 'src="native.js"' www/index.html
+
+      - name: Create the Android project
+        run: |
+          npx cap add android
+          # keep the screen on while the app is open
+          F=$(find android/app/src/main/java -name MainActivity.java)
+          { grep '^package' "$F"; cat android-extra/MainActivity.body; } > "$F.new" && mv "$F.new" "$F"
+          # app icons
+          cp -r android-extra/res/. android/app/src/main/res/
+          # version number = build number, so each new APK installs over the last
+          sed -i -E "s/versionCode [0-9]+/versionCode ${{ github.run_number }}/; s/versionName \"[^\"]*\"/versionName \"0.1.${{ github.run_number }}\"/" android/app/build.gradle
+          npx cap sync android
+
+      - name: Build the APK
+        run: |
+          # same signing key every build, so updates install without uninstalling first
+          mkdir -p ~/.android && cp android-extra/debug.keystore ~/.android/debug.keystore
+          cd android && ./gradlew assembleDebug --no-daemon -q
+          cp app/build/outputs/apk/debug/app-debug.apk ../force-band.apk
+
+      - name: Publish the APK
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "app-${{ github.run_number }}" force-band.apk \
+            --title "Force Band app, build ${{ github.run_number }}" \
+            --notes "Android app for the Force Band Controller. On your phone, download force-band.apk and open it to install. Built from ${{ github.sha }}." \
+            --latest

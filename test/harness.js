@@ -39,4 +39,4 @@ function v1reply(dev,d){const RSP='22bb746f-2ba6-7554-2d6f-726568705327';const s
   dev.char(RSP).notify(all.slice(0,4));dev.char(RSP).notify(all.slice(4))}
 const sleep=ms=>new Promise(r=>setTimeout(r,ms));
 const click=(id,type='click')=>els[id].dispatchEvent(new Event(type));
-module.exports={code,els,pad,writes,mkDevice,v2reply,v1reply,sleep,click,set next(d){nextDevice=d},set speechEnds(v){speechEnds=v},set writeDelay(v){WRITE_DELAY=v}};
+module.exports={code,els,pad,writes,mkDevice,v2reply,v1reply,sleep,click,set next(d){nextDevice=d},get next(){return nextDevice},set speechEnds(v){speechEnds=v},set writeDelay(v){WRITE_DELAY=v}};
