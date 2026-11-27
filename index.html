@@ -60,6 +60,9 @@ input[type=range]{width:min(260px,100%);height:44px}
 .anims button{padding:0 10px;font-size:15px}
 .sw{width:44px;height:44px;border-radius:50%;padding:0;border:2px solid var(--line)}
 .droid-off{opacity:.5;pointer-events:none}
+textarea{width:100%;min-height:320px;font:14px/1.5 ui-monospace,Menlo,monospace;border:1px solid var(--line);border-radius:10px;padding:10px;background:light-dark(#f8f9fc,#0a1430);color:var(--ink);resize:vertical;tab-size:2}
+textarea:focus-visible{outline:3px solid #ffd34d}
+#perr{color:var(--hit);font-size:14px;margin-top:8px;white-space:pre-wrap}
 </style>
 </head>
 <body>
@@ -89,7 +92,7 @@ input[type=range]{width:min(260px,100%);height:44px}
     <div class="row" style="margin-top:12px">
       <button class="stop" id="fgo">Start Force control</button>
       <button id="fzero">Set neutral</button>
-      <select id="fanim" aria-label="Swing animation"><option value="11">Swing: Greetings</option><option value="7">Swing: Angry</option><option value="9">Swing: Excited</option><option value="28">Swing: Laugh</option><option value="2">Swing: Scan sweep</option><option value="-1">Swing: Random</option></select>
+      <select id="fanim" aria-label="Swing animation"><option value="11">Swing: Greetings</option><option value="7">Swing: Angry</option><option value="9">Swing: Excited</option><option value="28">Swing: Laugh</option><option value="2">Swing: Scan sweep</option><option value="-1">Swing: Random</option><option value="prog">Swing: My program</option></select>
     </div>
     <div class="nums" style="margin-top:14px"><div>Status<b id="fstat">Off</b></div><div>Speed<b id="fspd">0</b></div><div>Heading<b id="fhead">0°</b></div></div>
     <div class="row" style="margin-top:10px;gap:18px">
@@ -115,6 +118,24 @@ input[type=range]{width:min(260px,100%);height:44px}
   <section class="card droid-off" id="animcard">
     <h2 id="animtitle">Droid moves</h2><small id="animsub">Connect a droid to see its moves</small>
     <div class="anims" id="anims"></div>
+  </section>
+  <section class="card wide droid-off" id="progcard">
+    <h2>My program</h2>
+    <small>Paste or write Sphero Edu–style JavaScript: roll, spin, setMainLed, delay, speak, Animation.BB9E…play(). Put your steps in <code>async function startProgram()</code>. Choose "Swing: My program" in Force control to run it with a swing.</small>
+    <div class="row" style="margin-top:10px"><button class="stop" id="prun">Run program</button><button id="pstop" disabled>Stop</button><button id="preset">Load example</button><span id="pstat" style="color:var(--mute);font-size:14px"></span></div>
+    <textarea id="pcode" spellcheck="false" autocapitalize="off" autocomplete="off" aria-label="Program code"></textarea>
+    <div id="perr" role="status"></div>
+    <details style="margin-top:10px"><summary>Commands you can use</summary>
+    <pre style="font-size:13px;white-space:pre-wrap">await roll(heading, speed, seconds)   heading 0–359, speed -255–255
+await spin(degrees, seconds)          negative = other way
+await rawMotor(left, right, seconds)  each -255–255
+stopRoll()   setHeading(deg)   getHeading()
+setMainLed({ r, g, b })   setBackLed(0–255)   getRandomColor()
+setStabilization(true | false)
+await delay(seconds)
+await speak("text", true)             phone speaks; true = wait
+await playAnimation("Greetings")      or Animation.BB9E.Positive.Greetings.play()
+getRandomInt(min, max)</pre></details>
   </section>
 
   <section class="card">
@@ -357,13 +378,15 @@ function forceStop(why){if(!fOn)return;fOn=false;drive(0,fHead,false);$('fgo').t
 function force(pi,ro,mag,now){
   if(!fOn||!droid.cmd)return;
   fSeen=now;const dt=fLast?Math.min(1,(now-fLast)/1000):0;fLast=now;
+  if(pRun)return;
   if(mag>+$('thr').value&&now-fSwing>3000){
     fSwing=now;fPause=now+(droid.v1?3200:2500);drive(0,fHead,false);
+    if($('fanim').value==='prog'){log('Force: swing → my program');runProgram();return}
     let id=+$('fanim').value;
     if(id<0)id=droid.v1?ANIMS8[Math.floor(Math.random()*ANIMS8.length)][1]:ANIMS9E[Math.floor(Math.random()*ANIMS9E.length)][1];
     setTimeout(()=>D.anim(id),120);$('fstat').textContent='Animation';log('Force: swing → '+id);return;
   }
-  if(now<fPause||moving)return;
+  if(now<fPause||moving||pRun)return;
   const dz=+$('fdz').value,span=Math.max(5,45-dz);
   let dp=(pi-p0)*($('finvp').checked?-1:1),dr=(ro-r0)*($('finvr').checked?-1:1);
   const amt=x=>Math.abs(x)<=dz?0:Math.sign(x)*Math.min(1,(Math.abs(x)-dz)/span);
@@ -385,7 +408,7 @@ function droidUI(){
   $('head').textContent=v1?'Aim light':'Head light';
   $('fanim').querySelectorAll('option').forEach(o=>{const base=o.dataset.t||(o.dataset.t=o.textContent);o.textContent=v1&&o.value!=='-1'?base+' (BB-8: '+(SWING8[o.value]||'excited')+')':base});
 }
-const droidOn=on=>{$('drive').classList.toggle('droid-off',!on);$('animcard').classList.toggle('droid-off',!on);$('ddisc').disabled=!on;$('dconnect').disabled=on;if(!on)forceStop('droid disconnected');bothOn()};
+const droidOn=on=>{$('drive').classList.toggle('droid-off',!on);$('progcard').classList.toggle('droid-off',!on);if(!on)pStopFlag=true;$('animcard').classList.toggle('droid-off',!on);$('ddisc').disabled=!on;$('dconnect').disabled=on;if(!on)forceStop('droid disconnected');bothOn()};
 $('dconnect').addEventListener('click',async()=>{
   warn('');if(!needBT())return;
   try{await droid.connect(()=>droidOn(false));
@@ -414,6 +437,100 @@ $('fgo').addEventListener('click',()=>{
   fOn=true;fLast=0;fSeen=performance.now();fPause=0;$('fgo').textContent='Stop Force control';$('fstat').textContent='Holding';log('Force control on');
 });
 [['fmax','fmaxv'],['fdz','fdzv']].forEach(([a,b])=>$(a).addEventListener('input',e=>$(b).textContent=e.target.value));
+
+// ---------- My program: Sphero Edu–style JavaScript ----------
+const EXAMPLE=`// Example: tap Run program. Edit freely; it's saved on this phone.
+async function shake() {
+  for (var i = 0; i < 4; i++) {
+    await spin(30, 0.15);
+    await spin(-30, 0.15);
+  }
+}
+
+async function introduction() {
+  await roll(0, 80, 1);     // forward
+  await roll(180, 80, 1);   // backward
+  await roll(90, 80, 1);    // right
+  await roll(270, 80, 1);   // left
+  setMainLed({ r: 0, g: 255, b: 0 });
+  await speak("beep beep", true);
+}
+
+async function showOff() {
+  for (var i = 0; i < 4; i++) {
+    await roll(i % 2 === 0 ? 45 : 315, 120, 0.5);  // zig-zag
+  }
+  await spin(360, 1);
+  await spin(-360, 1);
+  setMainLed({ r: 255, g: 0, b: 0 });
+  await shake();
+  await Animation.BB9E.Positive.Greetings.play();
+}
+
+async function startProgram() {
+  await introduction();
+  await delay(1);
+  await showOff();
+}
+`;
+const ANIM_IDS={alarm:0,no:1,scansweep:2,scared:3,yes:4,affirmative:5,agitated:6,angry:7,content:8,excited:9,fiery:10,greetings:11,nervous:12,sleep:14,surprised:15,understood:16,hit:17,bow:20,curious:22,doubletake:23,happy:26,jittery:27,laugh:28,longshake:29,ominous:31,relieved:32,sad:33,shake:35,taunting:37,whisper:38,yelling:39,yoohoo:40,frustrated:41};
+const BB8_FOR={greetings:'excited',excited:'excited',happy:'excited',angry:'shake',no:'shake',yes:'nod',laugh:'spin',scansweep:'wiggle'};
+let pRun=false,pStopFlag=false,pHead=0;
+class Stopped extends Error{}
+const chk=()=>{if(pStopFlag||!droid.cmd)throw new Stopped()};
+const wait=async s=>{const end=performance.now()+Math.max(0,s)*1000;while(performance.now()<end){chk();await sleep(Math.min(50,end-performance.now()))}};
+const clampB=x=>Math.max(0,Math.min(255,Math.round(x)));
+const norm=h=>((Math.round(h)%360)+360)%360;
+async function playByName(name){
+  chk();const key=String(name).toLowerCase().replace(/[^a-z]/g,'');
+  if(droid.v1){await bb8move(BB8_FOR[key]||'excited');return}
+  const id=typeof name==='number'?name:ANIM_IDS[key];
+  if(id===undefined)throw new Error('Unknown animation "'+name+'"');
+  D.anim(id);log('Program: animation '+name);await wait(2.5);
+}
+const anyProxy=path=>new Proxy({},{get:(t,k)=>k==='play'?()=>playByName(path):anyProxy(k)});
+const API={
+  roll:async(heading,speed,dur)=>{chk();pHead=norm(heading);const b=speed<0;await D.drive(clampB(Math.abs(speed)),pHead,b);if(dur!==undefined){await wait(dur);await D.drive(0,pHead,false)}},
+  spin:async(deg,dur=1)=>{chk();const steps=Math.max(1,Math.round(dur/0.06)),start=pHead;for(let i=1;i<=steps;i++){chk();await D.drive(0,norm(start+deg*i/steps),false);await sleep(dur*1000/steps)}pHead=norm(start+deg)},
+  rawMotor:async(l,r,dur)=>{chk();const m=x=>x>0?1:x<0?2:0;
+    if(droid.v1)await droid.send(0x02,0x33,[m(l),clampB(Math.abs(l)),m(r),clampB(Math.abs(r))],'quiet');
+    else await droid.send(0x16,0x01,[m(l),clampB(Math.abs(l)),m(r),clampB(Math.abs(r))]);
+    if(dur!==undefined){await wait(dur);if(droid.v1)await droid.send(0x02,0x33,[0,0,0,0],'quiet');else await droid.send(0x16,0x01,[0,0,0,0])}},
+  stopRoll:()=>{D.drive(0,pHead,false)},
+  setHeading:h=>{pHead=norm(h);D.drive(0,pHead,false)},
+  getHeading:()=>pHead,
+  setSpeed:s=>{D.drive(clampB(Math.abs(s)),pHead,s<0)},
+  setMainLed:c=>{chk();D.body([clampB(c.r||0),clampB(c.g||0),clampB(c.b||0)])},
+  setBackLed:v=>{chk();D.head(v>0)},
+  setFrontLed:c=>{chk();D.head((c.r||0)+(c.g||0)+(c.b||0)>0)},
+  setStabilization:on=>{chk();if(droid.v1)droid.send(0x02,0x02,[on?1:0],'stabilization');else droid.send(0x16,0x0C,[on?1:0])},
+  delay:s=>wait(s),
+  speak:(text,w=true)=>new Promise(res=>{chk();try{const u=new SpeechSynthesisUtterance(String(text));if(w){u.onend=res;u.onerror=res}speechSynthesis.speak(u);if(!w)res()}catch(e){res()}}),
+  playAnimation:playByName,
+  Animation:new Proxy({},{get:()=>anyProxy('')}),
+  getRandomColor:()=>({r:Math.floor(Math.random()*256),g:Math.floor(Math.random()*256),b:Math.floor(Math.random()*256)}),
+  getRandomInt:(a,b)=>a+Math.floor(Math.random()*(b-a+1)),
+  print:(...x)=>log('Program: '+x.join(' ')),
+};
+// Animation.BB9E.Positive.Greetings.play(): the last name before play() is the animation
+API.Animation=new Proxy({},{get:(t,k)=>{const walk=last=>new Proxy({},{get:(t2,k2)=>k2==='play'?()=>playByName(last):walk(k2)});return walk(k)}});
+const AsyncFn=Object.getPrototypeOf(async function(){}).constructor;
+async function runProgram(){
+  if(pRun)return;if(!droid.cmd){warn('Connect a droid first.');return}
+  $('perr').textContent='';const code=$('pcode').value;
+  let fn;try{fn=new AsyncFn(...Object.keys(API),code+'\n;if(typeof startProgram==="function"){await startProgram();}')}
+  catch(e){$('perr').textContent='Code error: '+e.message;return}
+  pRun=true;pStopFlag=false;pHead=Math.round(fHead);$('prun').disabled=true;$('pstop').disabled=false;$('pstat').textContent='Running…';log('Program started');
+  try{await fn(...Object.values(API));log('Program finished')}
+  catch(e){if(e instanceof Stopped)log('Program stopped');else{$('perr').textContent='Error: '+e.message;log('Program error: '+e.message)}}
+  finally{try{speechSynthesis.cancel()}catch(e){}if(droid.cmd)D.drive(0,pHead,false);fHead=pHead;pRun=false;$('prun').disabled=false;$('pstop').disabled=true;$('pstat').textContent=''}
+}
+try{$('pcode').value=localStorage.getItem('fb-program')||EXAMPLE}catch(e){$('pcode').value=EXAMPLE}
+$('pcode').addEventListener('input',()=>{try{localStorage.setItem('fb-program',$('pcode').value)}catch(e){}});
+$('preset').addEventListener('click',()=>{if($('pcode').value!==EXAMPLE&&!confirmReset())return;$('pcode').value=EXAMPLE;try{localStorage.setItem('fb-program',EXAMPLE)}catch(e){}});
+let resetArmed=0;function confirmReset(){const now=Date.now();if(now-resetArmed<3000)return true;resetArmed=now;$('pstat').textContent='Tap Load example again to replace your code';setTimeout(()=>{if(!pRun)$('pstat').textContent=''},3000);return false}
+$('prun').addEventListener('click',runProgram);
+$('pstop').addEventListener('click',()=>{pStopFlag=true});
 
 // ---------- misc ----------
 $('thr').addEventListener('input',e=>$('thrv').textContent=e.target.value);
