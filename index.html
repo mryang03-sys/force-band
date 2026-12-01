@@ -96,16 +96,17 @@ textarea:focus-visible{outline:3px solid #ffd34d}
 
 <main>
   <section class="card wide droid-off" id="force">
-    <h2>Force control</h2><small>Connect both, hold your arm still in a comfortable position, tap Set neutral, then Start. Tilt forward or back to roll, tilt left or right to turn, swing to play an animation.</small>
+    <h2>Force control</h2><small>Connect both, hold your arm still in a comfortable position, tap Set neutral, then Start. Tilt forward or back to roll, tilt left or right to turn, swing hard to play an animation (or pick Swing: Off).</small>
     <div class="row" style="margin-top:12px">
       <button class="stop" id="fgo">Start Force control</button>
       <button id="fzero">Set neutral</button>
-      <select id="fanim" aria-label="Swing animation"><option value="11">Swing: Greetings</option><option value="7">Swing: Angry</option><option value="9">Swing: Excited</option><option value="28">Swing: Laugh</option><option value="2">Swing: Scan sweep</option><option value="-1">Swing: Random</option><option value="prog">Swing: My program</option></select>
+      <select id="fanim" aria-label="Swing animation"><option value="off">Swing: Off (just drive)</option><option value="11">Swing: Greetings</option><option value="7">Swing: Angry</option><option value="9">Swing: Excited</option><option value="28">Swing: Laugh</option><option value="2">Swing: Scan sweep</option><option value="-1">Swing: Random</option><option value="prog">Swing: My program</option></select>
     </div>
     <div class="nums" style="margin-top:14px"><div>Status<b id="fstat">Off</b></div><div>Speed<b id="fspd">0</b></div><div>Heading<b id="fhead">0°</b></div></div>
     <div class="row" style="margin-top:10px;gap:18px">
       <div><label for="fmax">Top speed: <span id="fmaxv">80</span></label><br><input type="range" id="fmax" min="30" max="200" step="10" value="80"></div>
       <div><label for="fdz">Dead zone: <span id="fdzv">12</span>°</label><br><input type="range" id="fdz" min="4" max="30" step="2" value="12"></div>
+      <div><label for="fthr">Swing strength: <span id="fthrv">800</span> °/s</label><br><input type="range" id="fthr" min="300" max="1500" step="50" value="800"></div>
       <label><input type="checkbox" id="finvp"> Swap forward/back</label>
       <label><input type="checkbox" id="finvr"> Swap left/right</label>
     </div>
@@ -399,7 +400,7 @@ function force(pi,ro,mag,now){
   if(!fOn||!droid.cmd)return;
   fSeen=now;const dt=fLast?Math.min(1,(now-fLast)/1000):0;fLast=now;
   if(pRun)return;
-  if(mag>+$('thr').value&&now-fSwing>3000){
+  if($('fanim').value!=='off'&&mag>+$('fthr').value&&now-fSwing>5000){
     fSwing=now;fPause=now+(droid.v1?3200:2500);drive(0,curHead,false);
     if($('fanim').value==='prog'){log('Force: swing → my program');runProgram();return}
     let id=+$('fanim').value;
@@ -559,6 +560,7 @@ $('pstop').addEventListener('click',()=>{pStopFlag=true});
 
 // ---------- misc ----------
 $('thr').addEventListener('input',e=>$('thrv').textContent=e.target.value);
+$('fthr').addEventListener('input',e=>$('fthrv').textContent=e.target.value);
 $('clear').addEventListener('click',()=>{logLines.length=0;$('log').textContent=''});
 $('copy').addEventListener('click',async()=>{try{await navigator.clipboard.writeText(logLines.join('\n'));$('copy').textContent='Copied'}catch(e){$('copy').textContent='Copy blocked'}setTimeout(()=>$('copy').textContent='Copy log',1500)});
 if(!('bluetooth' in navigator))warn('Web Bluetooth isn\'t available here. Open this page in Chrome on Android.');

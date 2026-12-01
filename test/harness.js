@@ -7,7 +7,7 @@ function mkEl(id){const t=new EventTarget();Object.assign(t,{id,value:'',textCon
   classList:{s:new Set(),toggle(c,on){on===undefined?(this.s.has(c)?this.s.delete(c):this.s.add(c)):(on?this.s.add(c):this.s.delete(c))},add(c){this.s.add(c)},remove(c){this.s.delete(c)},contains(c){return this.s.has(c)}},
   querySelectorAll:()=>[],setPointerCapture(){},closest(){return null},scrollTop:0,scrollHeight:0});
   let ih='';Object.defineProperty(t,'innerHTML',{get:()=>ih,set:v=>{ih=v}});return t}
-const defaults={rate:'250',spd:'60',thr:'400',fmax:'80',fdz:'12',fanim:'11',pcode:''};
+const defaults={rate:'250',spd:'60',thr:'400',fthr:'800',fmax:'80',fdz:'12',fanim:'11',pcode:''};
 global.document={getElementById:id=>els[id]||(els[id]=Object.assign(mkEl(id),{value:defaults[id]??''})),
   querySelectorAll:sel=>sel.includes('.pad')?pad:[]};
 const pad=[0,270,90,180].map(h=>{const b=mkEl('pad'+h);b.dataset.h=String(h);return b});
