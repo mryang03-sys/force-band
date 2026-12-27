@@ -64,6 +64,31 @@ const hex=a=>a.map(b=>b.toString(16).padStart(2,'0').toUpperCase()).join('');
   // code error shows message, doesn't crash
   els.pcode.value='async function startProgram( { ';click('prun');await sleep(50);
   ok(/Code error/.test(els.perr.textContent),'syntax error shown under the code box');
+  // ---- Force control: guided setup and live display ----
+  const pose=(p,r,g=0)=>{const d=new DataView(new ArrayBuffer(36));[p,r,0,0,0,0,g,0,0].forEach((v,i)=>d.setFloat32(i*4,v,false));
+    const b=[0x00,0x18,0x02,0xFF,...new Uint8Array(d.buffer)];b.push(0xFF-(b.reduce((x,y)=>x+y,0)&0xFF));
+    const o=[0x8D];for(const x of b)[0x8D,0xD8,0xAB].includes(x)?o.push(0xAB,x&0x77):o.push(x);o.push(0xD8);band.char(C2).notify(o)};
+  const hold=async(p,r,ms=750,g=0)=>{for(let t=Date.now();Date.now()-t<ms;){pose(p,r,g);await sleep(50)}};
+  const drives=()=>dw().filter(d=>d[2]===0x16&&d[3]===0x07);
+  const nd=drives().length;
+  els.fswap.checked=false;click('fsetup');
+  await hold(5,170,300,200);ok(/Hold your arm still/.test(els.fguide.textContent),'setup waits while the arm is moving');
+  await hold(5,170);ok(/FORWARD/.test(els.fguide.textContent),'setup asks for forward once still');
+  await hold(5,-155);ok(/Return/.test(els.fguide.textContent),'forward learned across the ±180° wrap');
+  await hold(5,170);ok(/RIGHT/.test(els.fguide.textContent),'setup asks for right after levelling');
+  await hold(5,-155);ok(/same motion/.test(els.fguide.textContent),'same motion for right is refused');
+  await hold(5,170);await hold(-30,170);
+  ok(/Done/.test(els.fguide.textContent)&&els.fswap.checked&&!els.finvp.checked&&els.finvr.checked,'setup learns axes and directions');
+  ok(drives().length===nd,'droid never moves during setup');
+  click('fgo');await hold(20,175,150,200);
+  ok(els.fnow.textContent==='Hold still…'&&drives().length===nd,'Start waits for a still arm');
+  await hold(20,175,150);ok(els.fnow.textContent==='Holding still'&&drives().pop()[5]===0,'Start makes the current position neutral');
+  await hold(20,-155,150);ok(els.fnow.textContent==='Forward'&&drives().pop()[5]>0&&drives().pop()[8]===0,'learned forward drives forward');
+  await hold(-15,-155,150);ok(els.fnow.textContent==='Forward + turning right','live display shows both motions');
+  const h0=parseInt(els.fhead.textContent);await hold(-15,175,300);
+  ok(els.fnow.textContent==='Turning right'&&((parseInt(els.fhead.textContent)-h0+360)%360)>10,'learned right turns the heading clockwise');
+  await hold(55,145,150);ok(els.fnow.textContent==='Backward + turning left'&&drives().pop()[8]===1,'opposite motions go backward and left');
+  click('fgo');await sleep(50);ok(els.fnow.textContent==='Off'&&drives().pop()[5]===0,'stopping Force control stops the droid');
   // Fix 3: disconnect sends stop before cutting the link
   click('ddisc');await sleep(100);
   const lastW=writes.filter(w=>w.dev==='GB-9987').pop();

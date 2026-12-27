@@ -51,6 +51,8 @@ main{padding:clamp(16px,3vw,32px) max(5vw,16px);max-width:1240px;margin:0 auto;d
 .bar span:last-child{text-align:right;font-variant-numeric:tabular-nums;white-space:nowrap}
 .swing{font:700 clamp(36px,9vw,56px)/1 "Red Hat Display",sans-serif;text-align:center;padding:24px 0 8px;color:var(--mute);transition:color .15s}
 .swing.hit{color:var(--hit)}
+.fnow{font:700 clamp(24px,6vw,36px)/1.15 "Red Hat Display",sans-serif;text-align:center;padding:16px 0 4px}
+.fguide{margin:4px 0 0;text-align:center;min-height:1.55em}
 @media(prefers-reduced-motion:reduce){.swing{transition:none}}
 .wide{grid-column:1/-1}
 #log{font:13px/1.5 ui-monospace,Menlo,monospace;max-height:260px;overflow:auto;background:light-dark(#f4f6fb,#0a1430);border-radius:10px;padding:10px;margin-top:10px;white-space:pre-wrap;overflow-wrap:anywhere}
@@ -96,9 +98,12 @@ textarea:focus-visible{outline:3px solid #ffd34d}
 
 <main>
   <section class="card wide droid-off" id="force">
-    <h2>Force control</h2><small>Connect both, hold your arm still in a comfortable position, tap Set neutral, then Start. Tilt forward or back to roll, tilt left or right to turn, swing hard to play an animation (or pick Swing: Off).</small>
+    <h2>Force control</h2><small>First time: connect both and tap Guided setup to teach the app your motions. Then hold your arm comfortably and tap Start; wherever your arm is becomes neutral. Tilt to roll, twist to turn (it keeps turning until you level out), swing hard to play an animation (or pick Swing: Off).</small>
+    <div class="fnow" id="fnow">Off</div>
+    <p class="fguide" id="fguide" role="status"></p>
     <div class="row" style="margin-top:12px">
       <button class="stop" id="fgo">Start Force control</button>
+      <button id="fsetup">Guided setup</button>
       <button id="fzero">Set neutral</button>
       <select id="fanim" aria-label="Swing animation"><option value="off">Swing: Off (just drive)</option><option value="11">Swing: Greetings</option><option value="7">Swing: Angry</option><option value="9">Swing: Excited</option><option value="28">Swing: Laugh</option><option value="2">Swing: Scan sweep</option><option value="-1">Swing: Random</option><option value="prog">Swing: My program</option></select>
     </div>
@@ -109,6 +114,7 @@ textarea:focus-visible{outline:3px solid #ffd34d}
       <div><label for="fthr">Swing strength: <span id="fthrv">800</span> °/s</label><br><input type="range" id="fthr" min="300" max="1500" step="50" value="800"></div>
       <label><input type="checkbox" id="finvp"> Swap forward/back</label>
       <label><input type="checkbox" id="finvr"> Swap left/right</label>
+      <label><input type="checkbox" id="fswap"> Swap tilt and twist</label>
     </div>
   </section>
 
@@ -343,7 +349,7 @@ function sensors(data){
   if(mag>+$('thr').value){if(now-lastHit>400){swings++;$('count').textContent=swings}lastHit=now;s.textContent='Swing!';s.classList.add('hit')}
   else if(now-lastHit>500){s.textContent='Still';s.classList.remove('hit')}
   $('samples').textContent=n;
-  lastPi=pi;lastRo=ro;force(pi,ro,mag,now);
+  lastPi=pi;lastRo=ro;setupStep(pi,ro,mag,now);force(pi,ro,mag,now);
 }
 function bars(id,rows,max,dp){$(id).innerHTML=rows.map(([k,val])=>{const f=Math.max(-1,Math.min(1,val/max)),w=Math.abs(f)*50;return `<div class="bar"><span>${k}</span><div class="track"><i style="left:${f<0?50-w:50}%;width:${w}%"></i></div><span>${val.toFixed(dp)}</span></div>`}).join('')}
 function drawLevel(pi=0,ro=0,ya=0){
@@ -389,35 +395,87 @@ async function bb8move(m){
 }
 
 // ---------- Force control: band -> droid ----------
-let fOn=false,p0=0,r0=0,lastPi=0,lastRo=0,fHead=0,fLast=0,fSwing=0,fPause=0,fSeen=0,drvBusy=false,drvNext=null;
+let fOn=false,p0=0,r0=0,lastPi=0,lastRo=0,fHead=0,fLast=0,fSwing=0,fPause=0,fSeen=0,drvBusy=false,drvNext=null,fNeutral=false;
+const STILL=60; // °/s; below this the arm counts as held still
+const angDiff=(a,b)=>((a-b+540)%360+360)%360-180; // shortest way round, so ±180° is not a jump
 function drive(speed,heading,back){
   drvNext=[speed,heading,back];if(drvBusy)return;
   const go=()=>{if(!drvNext){drvBusy=false;return}const [s,h,b]=drvNext;drvNext=null;drvBusy=true;D.drive(s,h,b).then(go)};
   go();
 }
-function forceStop(why){if(!fOn)return;fOn=false;drive(0,curHead,false);$('fgo').textContent='Start Force control';$('fstat').textContent='Off';$('fspd').textContent='0';if(why)log('Force control off: '+why)}
+function forceStop(why){if(!fOn)return;fOn=false;drive(0,curHead,false);$('fgo').textContent='Start Force control';$('fstat').textContent='Off';$('fnow').textContent='Off';$('fspd').textContent='0';if(why)log('Force control off: '+why)}
 function force(pi,ro,mag,now){
   if(!fOn||!droid.cmd)return;
   fSeen=now;const dt=fLast?Math.min(1,(now-fLast)/1000):0;fLast=now;
   if(pRun)return;
+  if(fNeutral){ // Start makes the current arm position neutral, once the arm is still
+    if(mag>STILL){$('fnow').textContent='Hold still…';return}
+    p0=pi;r0=ro;fNeutral=false;log(`Force: neutral set (pitch ${p0.toFixed(0)}°, roll ${r0.toFixed(0)}°)`);
+  }
   if($('fanim').value!=='off'&&mag>+$('fthr').value&&now-fSwing>5000){
     fSwing=now;fPause=now+(droid.v1?3200:2500);drive(0,curHead,false);
     if($('fanim').value==='prog'){log('Force: swing → my program');runProgram();return}
     let id=+$('fanim').value;
     if(id<0)id=droid.v1?ANIMS8[Math.floor(Math.random()*ANIMS8.length)][1]:ANIMS9E[Math.floor(Math.random()*ANIMS9E.length)][1];
-    setTimeout(()=>D.anim(id),120);$('fstat').textContent='Animation';log('Force: swing → '+id);return;
+    setTimeout(()=>D.anim(id),120);$('fstat').textContent='Animation';$('fnow').textContent='Swing! Playing animation';log('Force: swing → '+id);return;
   }
   if(now<fPause||moving||pRun)return;
   const dz=+$('fdz').value,span=Math.max(5,45-dz);
-  let dp=(pi-p0)*($('finvp').checked?-1:1),dr=(ro-r0)*($('finvr').checked?-1:1);
+  const a=angDiff(pi,p0),b=angDiff(ro,r0),sw=$('fswap').checked;
+  const dp=(sw?b:a)*($('finvp').checked?-1:1),dr=(sw?a:b)*($('finvr').checked?-1:1);
   const amt=x=>Math.abs(x)<=dz?0:Math.sign(x)*Math.min(1,(Math.abs(x)-dz)/span);
   const f=amt(dp),t=amt(dr);
   fHead=((fHead+t*150*dt)%360+360)%360;
   const spd=Math.round(Math.abs(f)*+$('fmax').value);
   drive(spd,Math.round(fHead)%360,f<0);
   $('fstat').textContent=spd?(f<0?'Backward':'Forward'):(t?'Turning':'Holding');$('fspd').textContent=spd;$('fhead').textContent=Math.round(fHead)+'°';
+  const go=spd?(f<0?'Backward':'Forward'):'',tu=t?'turning '+(t>0?'right':'left'):'';
+  $('fnow').textContent=go&&tu?go+' + '+tu:go||(tu?tu[0].toUpperCase()+tu.slice(1):'Holding still');
 }
 setInterval(()=>{if(fOn&&performance.now()-fSeen>1500)forceStop('no motion data from the band')},500);
+
+// ---------- Guided setup: learn which motion means forward and which means right ----------
+// Steps: hold still -> tilt for forward -> level -> twist for right -> done. The droid never moves during setup.
+const LEARN=20,LEVEL=10,HOLD=600,STEP_MAX=30000;
+const GUIDE={still:'Hold your arm still in a comfortable position…',fwd:'Tilt your arm the way you want FORWARD to be, and hold it.',level:'Got it. Return to your starting position.',right:'Now twist your wrist the way you want RIGHT to be, and hold it.'};
+let su=null; // {step,t0:step start,ok:when the pose began,key:pose being held,p,r:neutral,fwd:{ax,sg}}
+let suSeen=0;
+const say=t=>{$('fguide').textContent=t};
+function setupGo(step){su.step=step;su.t0=performance.now();su.ok=0;su.key='';say(GUIDE[step])}
+function setupEnd(msg){su=null;$('fsetup').textContent='Guided setup';say(msg);log('Setup: '+msg)}
+function setupStep(pi,ro,mag,now){
+  if(!su)return;suSeen=now;
+  const held=key=>{ // true once the same pose has been held still long enough
+    if(!key||mag>STILL){su.ok=0;su.key='';return false}
+    if(key!==su.key){su.key=key;su.ok=now}
+    return now-su.ok>=HOLD};
+  if(su.step==='still'){if(held('still')){su.p=pi;su.r=ro;setupGo('fwd')}return}
+  const a=angDiff(pi,su.p),b=angDiff(ro,su.r),A=Math.abs(a),B=Math.abs(b);
+  if(su.step==='level'){if(held(A<LEVEL&&B<LEVEL?'level':''))setupGo('right');return}
+  // a clear pose moves one axis well past the other
+  const ax=A>=LEARN&&A>1.5*B?'p':B>=LEARN&&B>1.5*A?'r':'',sg=(ax==='p'?a:b)<0?-1:1;
+  if(!held(ax&&ax+sg))return;
+  if(su.step==='fwd'){su.fwd={ax,sg};setupGo('level');return}
+  if(ax===su.fwd.ax){say('That is the same motion as forward. Level out, then twist your wrist to the right instead.');su.ok=0;su.key='';return}
+  $('fswap').checked=su.fwd.ax==='r';$('finvp').checked=su.fwd.sg<0;$('finvr').checked=sg<0;
+  saveMap();setupEnd('Done! Your motions are saved. Get comfortable, then tap Start Force control.');
+}
+setInterval(()=>{if(!su)return;const now=performance.now();
+  if(now-suSeen>3000)setupEnd('Setup stopped: no motion data from the band.');
+  else if(now-su.t0>STEP_MAX)setupEnd('Setup timed out. Try a bigger, slower motion and hold it. Your old settings are unchanged.')},500);
+const MAP=['fswap','finvp','finvr'];
+function saveMap(){try{localStorage.setItem('fb-motions',JSON.stringify(Object.fromEntries(MAP.map(k=>[k,$(k).checked]))))}catch(e){}}
+try{const m=JSON.parse(localStorage.getItem('fb-motions')||'{}');MAP.forEach(k=>{$(k).checked=!!m[k]})}catch(e){}
+MAP.forEach(k=>$(k).addEventListener('change',saveMap));
+function needStream(){
+  if(streaming)return;
+  band.send(0x18,0x00,[0,100,0,0x00,0x07,0xFC,0x00]);streaming=true;$('stream').textContent='Stop motion stream';log('Band: motion data every 100 ms');
+}
+$('fsetup').addEventListener('click',()=>{
+  if(su){setupEnd('Setup cancelled.');return}
+  if(!band.cmd){warn('Connect the band first.');return}
+  forceStop('guided setup');needStream();su={};suSeen=performance.now();$('fsetup').textContent='Cancel setup';setupGo('still');
+});
 
 // ---------- droid UI ----------
 const bothOn=()=>$('force').classList.toggle('droid-off',!(band.cmd&&droid.cmd));
@@ -450,12 +508,13 @@ $('cols').innerHTML=COLS.map(([t,c],i)=>`<button class="sw" data-c="${i}" aria-l
 $('cols').addEventListener('click',e=>{const b=e.target.closest('button[data-c]');if(!b)return;D.body(COLS[+b.dataset.c][1]);log('Droid: body light '+COLS[+b.dataset.c][0])});
 let headOn=false;
 $('head').addEventListener('click',()=>{headOn=!headOn;D.head(headOn);log('Droid: '+$('head').textContent.toLowerCase()+' '+(headOn?'on':'off'))});
-$('fzero').addEventListener('click',()=>{p0=lastPi;r0=lastRo;log(`Force: neutral set (pitch ${p0.toFixed(0)}°, roll ${r0.toFixed(0)}°)`)});
+$('fzero').addEventListener('click',()=>{fNeutral=false;p0=lastPi;r0=lastRo;log(`Force: neutral set (pitch ${p0.toFixed(0)}°, roll ${r0.toFixed(0)}°)`)});
 $('fgo').addEventListener('click',()=>{
   if(fOn){forceStop('stopped');return}
   if(!band.cmd||!droid.cmd){warn('Connect both the band and the droid first.');return}
-  if(!streaming){band.send(0x18,0x00,[0,100,0,0x00,0x07,0xFC,0x00]);streaming=true;$('stream').textContent='Stop motion stream';log('Band: motion data every 100 ms')}
-  fOn=true;fHead=curHead;fLast=0;fSeen=performance.now();fPause=0;$('fgo').textContent='Stop Force control';$('fstat').textContent='Holding';log('Force control on');
+  if(su)setupEnd('Setup cancelled.');
+  needStream();say('');
+  fOn=true;fNeutral=true;$('fnow').textContent='Hold still…';fHead=curHead;fLast=0;fSeen=performance.now();fPause=0;$('fgo').textContent='Stop Force control';$('fstat').textContent='Holding';log('Force control on');
 });
 [['fmax','fmaxv'],['fdz','fdzv']].forEach(([a,b])=>$(a).addEventListener('input',e=>$(b).textContent=e.target.value));
 
